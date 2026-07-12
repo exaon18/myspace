@@ -166,6 +166,8 @@ class CampfireConsumer(WebsocketConsumer):
    
     def receive(self, text_data=None, bytes_data=None):
         if bytes_data:
+            if self.username is None:
+                self.username = f"User{self.tgID}"
             async_to_sync(self.channel_layer.group_send)(
                 self.camp_id,
                 {
