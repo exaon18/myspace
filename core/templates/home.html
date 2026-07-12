@@ -254,6 +254,12 @@
 
 <script>
 /* ================================================================
+   MOBILE DETECTION — drives every perf-sensitive decision below.
+   ================================================================ */
+const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+                   (navigator.maxTouchPoints > 1 && window.innerWidth < 900);
+
+/* ================================================================
    TELEGRAM MINI APP BOOTSTRAP
    We fully capture tg.initData (the raw signed query string),
    tg.initDataUnsafe (the parsed object), plus platform and version.
@@ -572,10 +578,17 @@ if (typeof THREE === 'undefined') {
 }
 
 const canvas   = document.getElementById('scene');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias:true, alpha:false });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2.5));
+const renderer = new THREE.WebGLRenderer({
+  canvas,
+  antialias: !IS_MOBILE,              // AA is expensive per-pixel — skip on phones
+  alpha:false,
+  powerPreference: 'high-performance',
+});
+// Cap pixel ratio harder on mobile — DPR 3 devices were rendering ~3x the pixels for no visible gain
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, IS_MOBILE ? 1.5 : 2.5));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.shadowMap.enabled = true;
+// Shadows are the single most expensive thing here on mobile GPUs — off entirely on phones
+renderer.shadowMap.enabled = !IS_MOBILE;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
@@ -599,8 +612,8 @@ resize();
 /* ---------- Lighting ---------- */
 const moon = new THREE.DirectionalLight(0x4a6abf, 0.45);
 moon.position.set(-10, 18, -8);
-moon.castShadow = true;
-moon.shadow.mapSize.set(2048,2048);
+moon.castShadow = !IS_MOBILE;
+moon.shadow.mapSize.set(IS_MOBILE ? 512 : 2048, IS_MOBILE ? 512 : 2048);
 moon.shadow.camera.near = 0.5;
 moon.shadow.camera.far  = 80;
 moon.shadow.camera.left = moon.shadow.camera.bottom = -24;
@@ -612,7 +625,8 @@ scene.add(new THREE.HemisphereLight(0x1a2850, 0x0d0a06, 0.35));
 
 const fireLight = new THREE.PointLight(0xff6620, 5.5, 18, 2.2);
 fireLight.position.set(0, 1.1, 0);
-fireLight.castShadow = true;
+// A PointLight shadow renders the scene 6x (once per cubemap face) every frame — never worth it, even on desktop.
+fireLight.castShadow = false;
 fireLight.shadow.mapSize.set(512,512);
 scene.add(fireLight);
 
@@ -628,7 +642,7 @@ scene.add(lanternLight);
 const groundMat = new THREE.MeshStandardMaterial({ color:0x111826, roughness:1, metalness:0 });
 const ground = new THREE.Mesh(new THREE.CircleGeometry(22,56), groundMat);
 ground.rotation.x = -Math.PI/2;
-ground.receiveShadow = true;
+ground.receiveShadow = !IS_MOBILE;
 scene.add(ground);
 
 // Pine needle / grass texture via vertex color noise
@@ -636,14 +650,15 @@ const dirtMat = new THREE.MeshStandardMaterial({ color:0x2e2016, roughness:1 });
 const dirt = new THREE.Mesh(new THREE.CircleGeometry(4.2,40), dirtMat);
 dirt.rotation.x = -Math.PI/2;
 dirt.position.y = 0.012;
-dirt.receiveShadow = true;
+dirt.receiveShadow = !IS_MOBILE;
 scene.add(dirt);
 
 /* ---------- Fire pit stones (more varied, realistic) ---------- */
 const stoneMat = new THREE.MeshStandardMaterial({ color:0x5e5c68, roughness:0.85, metalness:0.05, flatShading:true });
 const darkStoneMat = new THREE.MeshStandardMaterial({ color:0x3a3840, roughness:0.9, flatShading:true });
-for (let i=0;i<18;i++){
-  const a = (i/18)*Math.PI*2;
+const STONE_COUNT = IS_MOBILE ? 10 : 18;
+for (let i=0;i<STONE_COUNT;i++){
+  const a = (i/STONE_COUNT)*Math.PI*2;
   const jitter = (Math.random()-0.5)*0.18;
   const mat = Math.random()>0.4 ? stoneMat : darkStoneMat;
   const geos = [
@@ -654,7 +669,7 @@ for (let i=0;i<18;i++){
   const s = new THREE.Mesh(geos[Math.floor(Math.random()*3)], mat);
   s.position.set(Math.cos(a)*(0.98+jitter), 0.07+Math.random()*0.05, Math.sin(a)*(0.98+jitter));
   s.rotation.set(Math.random()*Math.PI, Math.random()*Math.PI, Math.random()*Math.PI);
-  s.castShadow = true;
+  s.castShadow = !IS_MOBILE;
   scene.add(s);
 }
 
@@ -665,7 +680,7 @@ function makeLog(rot, raised){
   const g = new THREE.Group();
   const body = new THREE.Mesh(new THREE.CylinderGeometry(0.09,0.115,1.4,9), logMat);
   body.rotation.z = Math.PI/2;
-  body.castShadow = true;
+  body.castShadow = !IS_MOBILE;
   // end caps for realism
   [-0.7,0.7].forEach(x=>{
     const cap = new THREE.Mesh(new THREE.CircleGeometry(0.09,9), logEndMat);
@@ -705,7 +720,13 @@ const texOuter = makeFireTex('rgba(255,90,20,0.7)',  'rgba(180,30,5,0)');
 const texEmber = makeFireTex('rgba(255,220,100,1)',  'rgba(255,100,0,0)');
 
 const flames = [];
-const FLAME_LAYERS = [
+// Fewer flame sprites on mobile — still reads as a full fire, just less overdraw
+const FLAME_LAYERS = IS_MOBILE ? [
+  { tex:texCore,  count:4,  scaleBase:0.28, scaleVar:0.18, yBase:0.05, yHeight:0.65, opacity:0.95 },
+  { tex:texMid,   count:5,  scaleBase:0.38, scaleVar:0.24, yBase:0.0,  yHeight:0.88, opacity:0.85 },
+  { tex:texOuter, count:4,  scaleBase:0.5,  scaleVar:0.28, yBase:-0.05,yHeight:1.05, opacity:0.65 },
+  { tex:texEmber, count:3,  scaleBase:0.12, scaleVar:0.08, yBase:0.1,  yHeight:0.45, opacity:0.9 },
+] : [
   { tex:texCore,  count:6,  scaleBase:0.28, scaleVar:0.18, yBase:0.05, yHeight:0.65, opacity:0.95 },
   { tex:texMid,   count:8,  scaleBase:0.38, scaleVar:0.24, yBase:0.0,  yHeight:0.88, opacity:0.85 },
   { tex:texOuter, count:7,  scaleBase:0.5,  scaleVar:0.28, yBase:-0.05,yHeight:1.05, opacity:0.65 },
@@ -742,7 +763,7 @@ FLAME_LAYERS.forEach(layer => {
 });
 
 /* Floating ember particles */
-const EMBER_COUNT = 40;
+const EMBER_COUNT = IS_MOBILE ? 18 : 40;
 const emberGeo  = new THREE.BufferGeometry();
 const emberPos  = new Float32Array(EMBER_COUNT * 3);
 const emberData = [];
@@ -787,7 +808,8 @@ glowSpr.position.set(0,1.2,0);
 scene.add(glowSpr);
 
 /* ---------- Scattered rocks ---------- */
-for (let i=0;i<14;i++){
+const ROCK_COUNT = IS_MOBILE ? 7 : 14;
+for (let i=0;i<ROCK_COUNT;i++){
   const a = Math.random()*Math.PI*2;
   const r = 5+Math.random()*7;
   const geoTypes = [
@@ -798,7 +820,7 @@ for (let i=0;i<14;i++){
   const rock = new THREE.Mesh(geoTypes[Math.floor(Math.random()*3)], Math.random()>0.5?stoneMat:darkStoneMat);
   rock.position.set(Math.cos(a)*r, 0.15+Math.random()*0.1, Math.sin(a)*r);
   rock.rotation.set(Math.random()*Math.PI,Math.random()*Math.PI,Math.random()*Math.PI);
-  rock.castShadow = true; rock.receiveShadow = true;
+  rock.castShadow = !IS_MOBILE; rock.receiveShadow = !IS_MOBILE;
   scene.add(rock);
 }
 
@@ -807,7 +829,7 @@ function makeTree(variant){
   const g = new THREE.Group();
   const trunkMat = new THREE.MeshStandardMaterial({color:0x1e1208, roughness:0.98, flatShading:true});
   const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.07,0.13,0.75,7), trunkMat);
-  trunk.position.y = 0.37; trunk.castShadow=true; g.add(trunk);
+  trunk.position.y = 0.37; trunk.castShadow=!IS_MOBILE; g.add(trunk);
 
   // Multi-layer canopy with color variation for depth
   const greens = [0x0d2b1f,0x0f3325,0x112e22,0x0e2820,0x132f24];
@@ -822,21 +844,22 @@ function makeTree(variant){
     const cone  = new THREE.Mesh(new THREE.ConeGeometry(baseR, h, 7), leafMat);
     cone.position.y = 0.7 + i*(h*0.42);
     cone.rotation.y = (i*0.6 + Math.random()*0.3);
-    cone.castShadow = true;
+    cone.castShadow = !IS_MOBILE;
     g.add(cone);
     // Add overlapping layer for fullness
     if (i>0 && i<layers-1){
       const leaf2 = new THREE.Mesh(new THREE.ConeGeometry(baseR*1.12,h*0.6,6), leafMat);
       leaf2.position.y = cone.position.y - h*0.22;
       leaf2.rotation.y = cone.rotation.y + 0.45;
-      leaf2.castShadow = true;
+      leaf2.castShadow = !IS_MOBILE;
       g.add(leaf2);
     }
   }
   return g;
 }
 
-for (let i=0;i<22;i++){
+const TREE_COUNT = IS_MOBILE ? 10 : 22;
+for (let i=0;i<TREE_COUNT;i++){
   const a = Math.random()*Math.PI*2;
   const r = 9.5 + Math.random()*7;
   const tree = makeTree(i%3);
@@ -866,18 +889,19 @@ function makePeak(width, height, roughness, col, snowCol, snowFrac){
   const peak = new THREE.Mesh(new THREE.ConeGeometry(width*0.5, height, peakSides), mat);
   peak.rotation.y = Math.random()*Math.PI;
   peak.position.y = height*0.5;
-  peak.castShadow = true;
+  peak.castShadow = !IS_MOBILE;
   g.add(peak);
 
-  // Side ridges for organic silhouette
-  for (let j=0;j<3;j++){
+  // Side ridges for organic silhouette — skip extra ridges on mobile to cut draw calls
+  const ridgeCount = IS_MOBILE ? 1 : 3;
+  for (let j=0;j<ridgeCount;j++){
     const ridgeW = width*(0.2+Math.random()*0.22);
     const ridgeH = height*(0.45+Math.random()*0.38);
     const ridge = new THREE.Mesh(new THREE.ConeGeometry(ridgeW, ridgeH, 5), mat);
     const ra = (j/3)*Math.PI*2 + Math.random()*0.5;
     ridge.position.set(Math.cos(ra)*width*0.28, ridgeH*0.5, Math.sin(ra)*width*0.28);
     ridge.rotation.y = Math.random()*Math.PI;
-    ridge.castShadow = true;
+    ridge.castShadow = !IS_MOBILE;
     g.add(ridge);
   }
 
@@ -889,17 +913,19 @@ function makePeak(width, height, roughness, col, snowCol, snowFrac){
     cap.position.y = height - capH*0.45;
     cap.rotation.y = peak.rotation.y;
     g.add(cap);
-    // Snow drip tongues
-    for (let j=0;j<4;j++){
-      const ta = (j/4)*Math.PI*2;
-      const dripH = capH*(0.3+Math.random()*0.4);
-      const drip  = new THREE.Mesh(new THREE.ConeGeometry(capW*0.22, dripH, 4), snowMat);
-      drip.position.set(
-        Math.cos(ta)*capW*0.5,
-        height - capH*0.5 - dripH*0.3,
-        Math.sin(ta)*capW*0.5
-      );
-      g.add(drip);
+    // Snow drip tongues — skip on mobile, purely decorative micro-geometry
+    if (!IS_MOBILE){
+      for (let j=0;j<4;j++){
+        const ta = (j/4)*Math.PI*2;
+        const dripH = capH*(0.3+Math.random()*0.4);
+        const drip  = new THREE.Mesh(new THREE.ConeGeometry(capW*0.22, dripH, 4), snowMat);
+        drip.position.set(
+          Math.cos(ta)*capW*0.5,
+          height - capH*0.5 - dripH*0.3,
+          Math.sin(ta)*capW*0.5
+        );
+        g.add(drip);
+      }
     }
   }
   return g;
@@ -923,9 +949,14 @@ function buildMountainRange(opts){
   return g;
 }
 
+// Mountain counts scaled down on mobile — fewer peaks, same silhouette read
+const MOUNTAIN_FAR  = IS_MOBILE ? 14 : 26;
+const MOUNTAIN_MID  = IS_MOBILE ? 12 : 22;
+const MOUNTAIN_NEAR = IS_MOBILE ? 9  : 16;
+
 // Far range — moonlit, slightly bluish, tall with prominent snowcaps
 scene.add(buildMountainRange({
-  radius:38, count:26,
+  radius:38, count:MOUNTAIN_FAR,
   heightRange:[10,18], widthRange:[7,14],
   color:     new THREE.Color(0x141e38),
   snowColor: new THREE.Color(0xd4dff5),
@@ -936,7 +967,7 @@ scene.add(buildMountainRange({
 
 // Mid range — darker, closer, less snow
 scene.add(buildMountainRange({
-  radius:26, count:22,
+  radius:26, count:MOUNTAIN_MID,
   heightRange:[6,11],  widthRange:[5,9],
   color:     new THREE.Color(0x0b1020),
   snowColor: new THREE.Color(0xbecde8),
@@ -947,7 +978,7 @@ scene.add(buildMountainRange({
 
 // Near foothills — very dark, mostly silhouette
 scene.add(buildMountainRange({
-  radius:18, count:16,
+  radius:18, count:MOUNTAIN_NEAR,
   heightRange:[3,6],   widthRange:[4,7],
   color:     new THREE.Color(0x070d19),
   snowColor: new THREE.Color(0x9aacc8),
@@ -1005,7 +1036,7 @@ scene.add(makeMoon());
 
 /* ---------- Stars ---------- */
 function makeStars(){
-  const count = 420;
+  const count = IS_MOBILE ? 200 : 420;
   const pos  = new Float32Array(count*3);
   const size = new Float32Array(count);
   for (let i=0;i<count;i++){
@@ -1035,7 +1066,7 @@ function makeTent(color, hasLight){
   const body = new THREE.Mesh(new THREE.ConeGeometry(1.0,1.2,5), tentMat);
   body.rotation.y = Math.PI/5;
   body.position.y = 0.6;
-  body.castShadow = true; body.receiveShadow = true;
+  body.castShadow = !IS_MOBILE; body.receiveShadow = !IS_MOBILE;
   g.add(body);
   // Front entrance arch
   const archMat = new THREE.MeshStandardMaterial({ color:0x08080f, roughness:1 });
@@ -1043,14 +1074,16 @@ function makeTent(color, hasLight){
   arch.position.set(0,0.34,0.7);
   arch.rotation.y = Math.PI;
   g.add(arch);
-  // Tent pegs
-  const pegMat = new THREE.MeshStandardMaterial({ color:0x666660 });
-  for (let j=0;j<4;j++){
-    const pa = (j/4)*Math.PI*2;
-    const peg = new THREE.Mesh(new THREE.CylinderGeometry(0.015,0.02,0.3,4), pegMat);
-    peg.position.set(Math.cos(pa)*0.8,0.06,Math.sin(pa)*0.8);
-    peg.rotation.z = 0.22;
-    g.add(peg);
+  // Tent pegs — skip on mobile, tiny geometry that adds draw calls for near-zero visual impact
+  if (!IS_MOBILE){
+    const pegMat = new THREE.MeshStandardMaterial({ color:0x666660 });
+    for (let j=0;j<4;j++){
+      const pa = (j/4)*Math.PI*2;
+      const peg = new THREE.Mesh(new THREE.CylinderGeometry(0.015,0.02,0.3,4), pegMat);
+      peg.position.set(Math.cos(pa)*0.8,0.06,Math.sin(pa)*0.8);
+      peg.rotation.z = 0.22;
+      g.add(peg);
+    }
   }
   // Inner warm glow if occupied
   if (hasLight){
@@ -1119,7 +1152,7 @@ function makeBoombox(){
   const g = new THREE.Group();
   const bodyMat = new THREE.MeshStandardMaterial({ color:0x1a1a1f, roughness:0.8, metalness:0.15, flatShading:true });
   const body = new THREE.Mesh(new THREE.BoxGeometry(0.82,0.38,0.25), bodyMat);
-  body.position.y=0.22; body.castShadow=true; g.add(body);
+  body.position.y=0.22; body.castShadow=!IS_MOBILE; g.add(body);
   const accentMat = new THREE.MeshStandardMaterial({ color:0xff4422, roughness:0.9 });
   const strip = new THREE.Mesh(new THREE.BoxGeometry(0.82,0.035,0.26), accentMat);
   strip.position.y=0.34; g.add(strip);
@@ -1168,7 +1201,7 @@ function makeStump(){
   const g = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({color:0x4a3020,roughness:0.95,flatShading:true});
   const body = new THREE.Mesh(new THREE.CylinderGeometry(0.34,0.4,0.4,11), mat);
-  body.position.y=0.2; body.castShadow=true; body.receiveShadow=true;
+  body.position.y=0.2; body.castShadow=!IS_MOBILE; body.receiveShadow=!IS_MOBILE;
   // Tree rings on top
   const ringMat = new THREE.MeshStandardMaterial({color:0x3a2414, roughness:1});
   const rings = new THREE.Mesh(new THREE.RingGeometry(0.08,0.34,11), ringMat);
@@ -1182,9 +1215,9 @@ function makeChair(color){
   const frameMat = new THREE.MeshStandardMaterial({color:0x5a3a1e,roughness:0.9,flatShading:true});
   const seatMat  = new THREE.MeshStandardMaterial({color,roughness:0.85,flatShading:true});
   const seat = new THREE.Mesh(new THREE.BoxGeometry(0.66,0.07,0.58), seatMat);
-  seat.position.y=0.44; seat.castShadow=true;
+  seat.position.y=0.44; seat.castShadow=!IS_MOBILE;
   const back = new THREE.Mesh(new THREE.BoxGeometry(0.66,0.58,0.07), seatMat);
-  back.position.set(0,0.72,-0.28); back.castShadow=true;
+  back.position.set(0,0.72,-0.28); back.castShadow=!IS_MOBILE;
   [[-0.28,-0.26],[0.28,-0.26],[-0.28,0.26],[0.28,0.26]].forEach(p=>{
     const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.028,0.028,0.44,6), frameMat);
     leg.position.set(p[0],0.21,p[1]); g.add(leg);
@@ -1259,8 +1292,8 @@ function addHair_cap(g, hairMat, headR, capColor){
   g.add(brim);
 }
 function addHair_curls(g, hairMat, headR){
-  // Cluster of small spheres for curly afro-like texture
-  const curlCount = 13;
+  // Cluster of small spheres for curly afro-like texture — fewer curls on mobile
+  const curlCount = IS_MOBILE ? 7 : 13;
   for (let i=0;i<curlCount;i++){
     const phi = Math.acos(1 - 2*(i+0.5)/curlCount) * 0.62;
     const theta = i * 2.4;
@@ -1295,12 +1328,13 @@ function addHair_long(g, hairMat, headR){
   g.add(fringe);
 }
 function addHair_short(g, hairMat, headR){
-  // Simple neat short hair, slightly textured on top
+  // Simple neat short hair, slightly textured on top — fewer tufts on mobile
   const cap = new THREE.Mesh(new THREE.SphereGeometry(headR*1.03,14,11,0,Math.PI*2,0,Math.PI*0.52), hairMat);
   cap.position.y = headR*0.16;
   g.add(cap);
-  for (let i=0;i<5;i++){
-    const a = (i/5)*Math.PI*2;
+  const tuftCount = IS_MOBILE ? 3 : 5;
+  for (let i=0;i<tuftCount;i++){
+    const a = (i/tuftCount)*Math.PI*2;
     const tuft = new THREE.Mesh(new THREE.ConeGeometry(headR*0.18,headR*0.3,5), hairMat);
     tuft.position.set(Math.cos(a)*headR*0.55, headR*0.62, Math.sin(a)*headR*0.55);
     tuft.rotation.x = Math.random()*0.4-0.2;
@@ -1338,7 +1372,7 @@ function makeAvatar(member, seatType, idx){
   const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.205,0.22,6,10), clothMat);
   torso.position.set(0, sitY + 0.245, 0.02);
   torso.rotation.x = 0.12; // gentle forward lean toward the fire
-  torso.castShadow = true;
+  torso.castShadow = !IS_MOBILE;
   g.add(torso);
 
   // Soft rounded collar/hood detail
@@ -1354,7 +1388,7 @@ function makeAvatar(member, seatType, idx){
   g.add(headGroup);
 
   const head = new THREE.Mesh(new THREE.SphereGeometry(HEAD_R,20,18), skinMat);
-  head.castShadow = true;
+  head.castShadow = !IS_MOBILE;
   headGroup.add(head);
 
   // Rounded chibi cheeks (subtle)
@@ -1403,7 +1437,7 @@ function makeAvatar(member, seatType, idx){
     upper.position.set(0.225*side, sitY+0.28, 0.07);
     upper.rotation.z = side*0.48;
     upper.rotation.x = 0.22;
-    upper.castShadow = true;
+    upper.castShadow = !IS_MOBILE;
     g.add(upper);
     const lower = new THREE.Mesh(new THREE.CapsuleGeometry(0.052,0.17,4,7), clothMat);
     lower.position.set(0.245*side, sitY+0.13, 0.29);
@@ -1419,16 +1453,16 @@ function makeAvatar(member, seatType, idx){
     const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.082,0.28,4,8), darkClothMat);
     thigh.rotation.x = Math.PI*0.48;
     thigh.position.set(0.115*side, sitY-0.06, 0.16);
-    thigh.castShadow = true;
+    thigh.castShadow = !IS_MOBILE;
     g.add(thigh);
     const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.07,0.27,4,7), darkClothMat);
     shin.position.set(0.115*side, sitY-0.23, 0.37);
     shin.rotation.x = 0.22;
-    shin.castShadow = true;
+    shin.castShadow = !IS_MOBILE;
     g.add(shin);
     const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.135,0.075,0.21), shoeMat);
     shoe.position.set(0.115*side, sitY-0.35, 0.47);
-    shoe.castShadow = true;
+    shoe.castShadow = !IS_MOBILE;
     g.add(shoe);
   });
 
@@ -1978,14 +2012,26 @@ window.addEventListener('pointerup', ()=>{ isDragging=false; canvas.style.cursor
 
 /* ================================================================
    RENDER LOOP
+   On mobile we throttle to ~30fps by skipping every other rAF frame's
+   heavy work (fire/embers/lights still update every frame for
+   smoothness, but we cap the actual render rate so we're not fighting
+   the browser for GPU time at 60fps on a phone).
    ================================================================ */
 const clock = new THREE.Clock();
 let   time  = 0;
+const FRAME_INTERVAL = IS_MOBILE ? 1/30 : 0; // 0 = uncapped (render every rAF)
+let   accum = 0;
 
 function animate(){
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   time += dt;
+
+  if (FRAME_INTERVAL){
+    accum += dt;
+    if (accum < FRAME_INTERVAL) return;
+    accum = 0;
+  }
 
   /* Enhanced fire animation */
   flames.forEach(f => {
