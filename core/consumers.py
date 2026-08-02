@@ -207,14 +207,17 @@ class CampfireConsumer(WebsocketConsumer):
     def disconnect(self, close_code):
         campstat[self.camp_id]["users"]-=1
         campstat[self.camp_id]["usernames"].remove(self.username)
-        async_to_sync(self.channel_layer.group_send)(self.camp_id,
+        if campstat[self.camp_id]["users"]==0:
+            del campstat[self.camp_id]
+            campid.remove(self.camp_id)
+        
+        return async_to_sync(self.channel_layer.group_send)(self.camp_id,
                                                  {  
                                                      "type": "user_left",
                                                      "message": f"{self.username} has left the campfire.",
                                                      'user': self.username,
                                                      'camp_id': self.camp_id,
                                                  })
-        pass
 
     def chat(self, event):
         message = event["message"]
