@@ -205,8 +205,13 @@ class CampfireConsumer(WebsocketConsumer):
                 }
             )
     def disconnect(self, close_code):
-        
-        
+        campstat[self.camp_id]["users"]-=1
+        campstat[self.camp_id]["usernames"].remove(self.username)
+        if campstat[self.camp_id]["users"]==0:
+            del campstat[self.camp_id]
+            campid.remove(self.camp_id)
+        async_to_sync(self.channel_layer.group_discard)(self.camp_id,
+                                                        self.channel_name)
         return async_to_sync(self.channel_layer.group_send)(self.camp_id,
                                                  {  
                                                      "type": "user_left",
@@ -242,11 +247,7 @@ class CampfireConsumer(WebsocketConsumer):
             'user': user
         }))
     def user_left(self, event):
-        campstat[self.camp_id]["users"]-=1
-        campstat[self.camp_id]["usernames"].remove(self.username)
-        if campstat[self.camp_id]["users"]==0:
-            del campstat[self.camp_id]
-            campid.remove(self.camp_id)
+        
         message = event["message"]
         print(f"DEBUG: Broadcasting message: {message} to camp {self.camp_id}")
         # Send the message to WebSocket
