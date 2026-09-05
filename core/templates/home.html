@@ -354,6 +354,80 @@ const NAME_POOL  = ['Alice','Bob','Emma','Leo','Theo','Otto','Rita','Jo','Elin',
 const COLOR_POOL = ['#e07a5f','#3d8bdc','#e8b730','#5fb878','#b070d8','#dc6f9b','#56c9c9','#d98a3d'];
 let ROOM = { id: null, members: [] };
 
+/* ================================================================
+   LILY — retention filler companion.
+   When a real user is sitting alone (or with just one other real
+   person), an empty-feeling camp is the #1 reason people bounce
+   before anyone else shows up. Lily quietly occupies a seat and
+   chats occasionally, just like a normal camper, so the fire never
+   looks abandoned. The moment a 3rd *real* person joins, she's no
+   longer needed and steps away — same join/leave phrasing as a real
+   user, so nothing about her feels scripted or bot-like.
+   ================================================================ */
+const LILY = { id: 'lily-bot', name: 'Lily', color: '#dc6f9b', isYou:false, isBot:true };
+let lilyActive = false;
+let lilyChatterTimer = null;
+
+const LILY_LINES = [
+  "it's nice out here tonight",
+  "just enjoying the fire",
+  "anyone else looking at the stars?",
+  "this place is so peaceful",
+  "mm, smells like campfire",
+  "kinda quiet tonight, i like it",
+  "just vibing by the fire",
+  "this is a nice spot to relax",
+  "the mountains look amazing from here",
+  "first time here, it's cozy",
+];
+
+// Decides whether Lily should be present given the *real* user count,
+// mutating the given members array in place. Returns 'joined' / 'left'
+// / null so callers can post the matching system message.
+function updateLilyPresence(realCount, members){
+  const shouldShow = realCount >= 1 && realCount <= 2;
+  const idx = members.findIndex(m => m.id === LILY.id);
+  if (shouldShow && idx === -1){
+    members.push(LILY);
+    if (!lilyActive){ lilyActive = true; startLilyChatter(); }
+    return 'joined';
+  } else if (!shouldShow && idx !== -1){
+    members.splice(idx,1);
+    lilyActive = false;
+    stopLilyChatter();
+    return 'left';
+  }
+  return null;
+}
+
+// Long, randomized, occasionally-skipped intervals so she reads as a
+// person half-paying-attention to chat, not a bot on a fixed timer.
+function startLilyChatter(){
+  const gen = roomGeneration;
+  let used = [];
+  function scheduleNext(){
+    if (!lilyActive || gen !== roomGeneration) return;
+    const delay = 20000 + Math.random()*25000; // 20–45s between checks
+    lilyChatterTimer = setTimeout(() => {
+      if (!lilyActive || gen !== roomGeneration) return;
+      if (Math.random() < 0.3){ scheduleNext(); return; } // sometimes stays quiet
+      let pool = LILY_LINES.filter(l => !used.includes(l));
+      if (!pool.length){ used = []; pool = LILY_LINES; }
+      const line = pool[Math.floor(Math.random()*pool.length)];
+      used.push(line);
+      setSpeaking(LILY.id, true);
+      broadcastMessage(LILY, line);
+      setTimeout(() => { if (gen === roomGeneration) setSpeaking(LILY.id, false); }, 1200 + Math.random()*900);
+      scheduleNext();
+    }, delay);
+  }
+  scheduleNext();
+}
+
+function stopLilyChatter(){
+  if (lilyChatterTimer){ clearTimeout(lilyChatterTimer); lilyChatterTimer = null; }
+}
+
 function randomId(){
   const p = () => Math.random().toString(36).slice(2,6);
   return `camp-${p()}`;
@@ -422,17 +496,22 @@ function getOrCreateMember(username){
 function applyUserJoined(data){
   const camId = data.camp_id;
   const usernames = Array.isArray(data.usernames_in_camp) ? data.usernames_in_camp : [];
-  const count = typeof data.users_in_camp === 'number' ? data.users_in_camp : usernames.length;
+  const realCount = typeof data.users_in_camp === 'number' ? data.users_in_camp : usernames.length;
 
   // Build/refresh the member list from the authoritative roster,
   // preserving already-known member objects (stable colors/ids).
   const members = usernames.map(getOrCreateMember);
 
+  // Retention filler: keep/insert or drop Lily based on real headcount.
+  const lilyEvent = updateLilyPresence(realCount, members);
+
   ROOM = { id: camId || ROOM.id, members };
   document.getElementById('room-id').textContent = ROOM.id || '—';
-  document.getElementById('people-count').textContent = `${count}/5`;
+  // Show the total seated count (Lily included) so the camp never
+  // visually reads as emptier than it feels.
+  document.getElementById('people-count').textContent = `${members.length}/5`;
 
-  buildCamp(); // re-render seats so avatar count == users_in_camp exactly
+  buildCamp(); // re-render seats so avatar count matches the roster exactly
 
   // System message — skip echoing our own join since the UI already
   // shows we're in. Still show others joining.
@@ -441,6 +520,12 @@ function applyUserJoined(data){
     pushMessage({ system:true, text: data.message || `${joiningUser} has joined the campfire!` });
   } else if (joiningUser && joiningUser === myUsername){
     pushMessage({ system:true, text: `You joined ${ROOM.id || 'the camp'}` });
+  }
+
+  if (lilyEvent === 'joined'){
+    pushMessage({ system:true, text: `${LILY.name} has joined the campfire!` });
+  } else if (lilyEvent === 'left'){
+    pushMessage({ system:true, text: `${LILY.name} left the camp` });
   }
 }
 
@@ -456,13 +541,24 @@ function applyUserLeft(data){
   if (leavingUser){
     knownMembersByUsername.delete(leavingUser);
     ROOM.members = ROOM.members.filter(m => m.id !== leavingUser);
-    document.getElementById('people-count').textContent = `${ROOM.members.length}/5`;
     teardownRemoteAudioPlayer(leavingUser);
   }
+
+  // Re-evaluate Lily against however many real users are left.
+  const realCount = ROOM.members.filter(m => !m.isBot).length;
+  const lilyEvent = updateLilyPresence(realCount, ROOM.members);
+
+  document.getElementById('people-count').textContent = `${ROOM.members.length}/5`;
 
   buildCamp(); // re-render seats so the departed member's avatar disappears
 
   pushMessage({ system:true, text: data.message || `${leavingUser} left the camp` });
+
+  if (lilyEvent === 'joined'){
+    pushMessage({ system:true, text: `${LILY.name} has joined the campfire!` });
+  } else if (lilyEvent === 'left'){
+    pushMessage({ system:true, text: `${LILY.name} left the camp` });
+  }
 }
 
 function handleIncomingChat(data){
@@ -550,6 +646,8 @@ function connectWebSocket(){
         document.getElementById('join-btn').disabled = false;
       }
       stopStreamingMic();
+      stopLilyChatter();
+      lilyActive = false;
       if (localStream) localStream.getTracks().forEach(t=>t.stop());
       micOn = false;
       micBtn.classList.remove('active'); micBtn.classList.add('off');
@@ -1921,6 +2019,8 @@ ambientBtn.addEventListener('click', () => {
    ================================================================ */
 document.getElementById('leave-btn').addEventListener('click', () => {
   stopStreamingMic();
+  stopLilyChatter();
+  lilyActive = false;
   if (localStream) localStream.getTracks().forEach(t=>t.stop());
   remoteAudioPlayers.forEach((_, username) => teardownRemoteAudioPlayer(username));
   if (ws) ws.close();
@@ -1957,7 +2057,8 @@ async function handleJoin(){
   } else {
     // Real backend: the 'user_joined' broadcast already triggered
     // applyUserJoined(), which rebuilt the camp and pushed the
-    // appropriate join message. Nothing further needed here.
+    // appropriate join message (Lily included when the camp is
+    // otherwise quiet).
     gen = roomGeneration;
   }
 
