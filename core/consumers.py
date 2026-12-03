@@ -1,6 +1,7 @@
 from channels.generic.websocket import WebsocketConsumer
 import secrets
 import string
+import random
 from core.models import Myuser
 from asgiref.sync import async_to_sync
 
@@ -70,6 +71,20 @@ def verify_telegram_web_app(raw_init_data, bot_token):
         return json.loads(parsed_data['user'][0])
     
     return None
+def Assign_mafia_roles(users):
+    """
+    Assigns mafia roles to a list of users.
+    The number of mafia members is determined by the total number of users.
+    """
+    if len(users) < 3:
+        raise ValueError("At least 3 users are required to assign roles")
+
+    selected_users = random.sample(users, 3)
+    roles = {user: "villager" for user in users}
+    roles[selected_users[0]] = "mafia"
+    roles[selected_users[1]] = "angel"
+    roles[selected_users[2]] = "detective"
+    return roles
 # Example usage:
 code = generate_random_code()
 campid=[]
@@ -83,21 +98,35 @@ class CampfireConsumer(WebsocketConsumer):
         
         # 2. Extract initData
         init_data = query_data.get('initData', [None])[0]
-        
+
         if init_data:
             print(settings.BOT_APIKEY)
             # VALIDATION: Use your function
             user_data = verify_telegram_web_app(init_data, settings.BOT_APIKEY)
-            
-            # CRITICAL: Check if user_data is actually a dictionary
-            if user_data and isinstance(user_data, dict):
+        else:
+            session = self.scope.get('session')
+            browser_number = session.get('browser_user_number') if session else None
+            active_usernames = next(iter(campstat.values()), {}).get('usernames', [])
+            if browser_number not in range(1, 9) or f"user {browser_number}" in active_usernames:
+                available_numbers = [
+                    number for number in range(1, 9)
+                    if f"user {number}" not in active_usernames
+                ]
+                browser_number = available_numbers[0] if available_numbers else 1
+                if session is not None:
+                    session['browser_user_number'] = browser_number
+                    session.save()
+            browser_username = f"user {browser_number}"
+            user_data = {'username': browser_username}
+
+        # CRITICAL: Check if user_data is actually a dictionary
+        if user_data and isinstance(user_data, dict):
                 self.tgID = user_data.get('id')
-                if user_data.get('username') is None or user_data.get('username') == "":
-                    self.username = f"User{self.tgID}"
-                self.username = user_data.get('username')
+                self.username = user_data.get('username') or f"User{self.tgID}"
                 self.first_name = user_data.get('first_name')
                 if len(campid)==0:
                     print("DEBUG: No existing camp, creating new one.")
+                    print(f"DEBUG : CURRENT STATE OF campstat: {campstat} AND campid: {campid}")
                     self.camp_id = generate_random_code()
                     campid.append(self.camp_id)
                     campstat[self.camp_id]={"users":1, "usernames":[self.username]}
@@ -107,7 +136,7 @@ class CampfireConsumer(WebsocketConsumer):
                                                              self.channel_name)
                 
                     self.accept()
-                    print(f"DEBUG: User {self.username} connected to camp {self.camp_id} usernames in camp: {campstat[self.camp_id]['usernames']}")
+                    print(f"DEBUG: User {self.username} connected to camp {self.camp_id} usernames in camp: \\n{campstat[self.camp_id]['usernames']}")
                     return async_to_sync(self.channel_layer.group_send)(
                         self.camp_id,
                         {
@@ -121,15 +150,19 @@ class CampfireConsumer(WebsocketConsumer):
                     )
                 else:
                     self.camp_id=campid[0]
-                    if campstat[self.camp_id]["users"]<5:
+                    if campstat[self.camp_id]["users"]<8:
                         campstat[self.camp_id]["users"]+=1
                         campstat[self.camp_id]["usernames"].append(self.username)
+                        if campstat[self.camp_id]["users"] == 8:
+                            campstat[self.camp_id]["roles"] = Assign_mafia_roles(
+                                campstat[self.camp_id]["usernames"]
+                            )
                         async_to_sync(self.channel_layer.group_add)(self.camp_id,
                                                                 self.channel_name)
                 
                         self.accept()
-                        print(f"DEBUG: User {self.username} joined existing camp {self.camp_id}. Total users now: {campstat[self.camp_id]['users']} Usernames: {campstat[self.camp_id]['usernames']}")
-                        return async_to_sync(self.channel_layer.group_send)(
+                        print(f"DEBUG: User {self.username} joined existing camp \\n {self.camp_id}. Total users now: {campstat[self.camp_id]['users']}\\n Usernames: {campstat[self.camp_id]['usernames']} ROLES ASSIGNED:\\n {campstat[self.camp_id].get('roles')}")
+                        async_to_sync(self.channel_layer.group_send)(
                         self.camp_id,
                         {
                             "type": "user_joined",
@@ -140,7 +173,12 @@ class CampfireConsumer(WebsocketConsumer):
                             'usernames_in_camp': campstat[self.camp_id]["usernames"],
                         }
                     )
-                    else:
+                        return async_to_sync(self.channel_layer.group_send)(
+                            self.camp_id, {
+                                "type": "game_started",
+                            }
+                        )
+                    elif campstat[self.camp_id]["users"] >= 8:
                         self.camp_id=generate_random_code()
                         campid[0]=self.camp_id
                         campstat[self.camp_id]={"users":1, "usernames":[self.username]}
@@ -158,8 +196,8 @@ class CampfireConsumer(WebsocketConsumer):
                             'usernames_in_camp': campstat[self.camp_id]["usernames"],
                         }
                     )
-            else:
-                print("DEBUG: Validation returned None or invalid data")
+        else:
+            print("DEBUG: Validation returned None or invalid data")
 
         # Reject if anything went wrong
         self.close()
@@ -268,4 +306,11 @@ class CampfireConsumer(WebsocketConsumer):
             'camp_id': event['camp_id'],
             'users_in_camp': event['users_in_camp'],
             'usernames_in_camp': event['usernames_in_camp'],
+        }))
+    def game_started(self, event):
+        print(f"DEBUG: Broadcasting game started to camp {self.camp_id} with roles: {campstat[self.camp_id].get('roles')}")
+        # Send the message to WebSocket
+        self.send(text_data=json.dumps({
+            'type': 'game_started',
+            'roles': campstat[self.camp_id].get('roles', {}),
         }))

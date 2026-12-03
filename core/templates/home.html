@@ -304,7 +304,6 @@ function getCsrfToken(){
    this user to a camp; null on any failure (falls back to demo mode).
    ================================================================ */
 async function reportToServer() {
-  if (!tg || !tgInitData) return null;
   try {
     const payload = {
       initData:  tgInitData,          // ← HMAC-signed, server must validate this
@@ -476,7 +475,7 @@ function applyRoomState(state){
    add any brand-new members, and keep colors/ids stable across
    updates so avatars don't jump around when someone new joins.
    ================================================================ */
-const myUsername = (tgUser && (tgUser.username || tgUser.first_name)) || '';
+let myUsername = (tgUser && (tgUser.username || tgUser.first_name)) || '';
 const knownMembersByUsername = new Map(); // username -> member object
 
 function getOrCreateMember(username){
@@ -2082,7 +2081,10 @@ async function boot(){
   }
   const info = await reportToServer();
   const username = info && (info.username || (info.user && info.user.username));
-  if (username) joinLabel.textContent = `Join as @${username}`;
+  if (username) {
+    myUsername = username;
+    joinLabel.textContent = `Join as @${username}`;
+  }
 
   ROOM = simulatePreviewRoom();
   const gen = buildCamp();
