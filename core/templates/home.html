@@ -6,6 +6,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>Campfire</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<!-- Pi Network SDK: must be included in every environment, including production -->
+<script src="https://sdk.minepi.com/pi-sdk.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.150.1/build/three.min.js"></script>
 <script>
   if (typeof THREE === 'undefined') {
@@ -157,6 +159,7 @@
   #join-overlay{
     position:absolute; left:50%; bottom:14%; transform:translateX(-50%);
     display:flex; flex-direction:column; align-items:center; gap:10px;
+    width:max-content; max-width:calc(100% - 32px);
   }
   #join-btn{
     display:flex; align-items:center; gap:10px;
@@ -175,7 +178,8 @@
     0%,100%{ box-shadow:0 12px 36px rgba(255,110,50,0.45), 0 0 0 1px rgba(255,255,255,0.12) inset; }
     50%{ box-shadow:0 12px 48px rgba(255,110,50,0.7), 0 0 0 1px rgba(255,255,255,0.22) inset; }
   }
-  #join-hint{ color:var(--text-dim); font-size:11.5px; letter-spacing:.04em; }
+  #join-hint{ color:var(--text-dim); font-size:11.5px; letter-spacing:.04em; text-align:center; }
+  #join-hint.error{ color:#ff8b82; }
 
   /* visibility */
   body:not(.connected) #chat-panel,
@@ -259,6 +263,38 @@
 const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
                    (navigator.maxTouchPoints > 1 && window.innerWidth < 900);
 
+/* Escape anything user-controlled before it goes into innerHTML
+   (usernames, chat text). Prevents HTML/script injection via chat. */
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
+    { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]
+  ));
+}
+
+/* ================================================================
+   PI NETWORK CONFIG  ← edit these
+   ----------------------------------------------------------------
+   PI_SANDBOX : true while developing / testing in the Pi Sandbox,
+                false for production (Pi Browser, real Pioneers).
+   PI_SCOPES  : only request what you use. Add 'payments' when you
+                add Pi payments later; also available:
+                'wallet_address', 'in_app_notifications'.
+   *_URL      : your Django endpoints (see backend notes).
+   ================================================================ */
+// Pi Sandbox opens your app with ?sandbox=true; the real Pi Browser doesn't add it.
+const PI_SANDBOX = new URLSearchParams(location.search).get('sandbox') === 'true';
+const PI_SCOPES  = ['username'];
+const PI_VERIFY_URL     = '/api/pi/verify/';
+const PI_INCOMPLETE_URL = '/api/pi/payments/incomplete/';
+
+/* ================================================================
+   AUTH MODE
+   - Opened inside Telegram (tg.initData is non-empty) → 'telegram'
+   - Anything else (Pi Browser / Pi Sandbox)           → 'pi'
+   Add ?demo=1 to the URL to skip auth and test the UI locally.
+   ================================================================ */
+const FORCE_DEMO = new URLSearchParams(location.search).has('demo');
+
 /* ================================================================
    TELEGRAM MINI APP BOOTSTRAP
    We fully capture tg.initData (the raw signed query string),
@@ -287,6 +323,28 @@ if (tg) {
   tgUser = (tg.initDataUnsafe && tg.initDataUnsafe.user) ? tg.initDataUnsafe.user : null;
 }
 
+// The telegram-web-app.js script defines window.Telegram.WebApp even outside
+// Telegram, but initData is empty there — so that's the reliable check.
+const AUTH_MODE = tgInitData ? 'telegram' : 'pi';
+
+/* ================================================================
+   PI NETWORK BOOTSTRAP
+   Pi.init() must run before any other SDK call.
+   ================================================================ */
+let piReady = false;
+let piAccessToken = null;   // user access token from Pi.authenticate()
+let piWsTicket = '';        // short-lived, one-time WebSocket ticket issued by YOUR backend
+let piUser = null;          // { uid, username } as verified by your backend
+
+if (AUTH_MODE === 'pi' && window.Pi){
+  try {
+    window.Pi.init({ version: '2.0', sandbox: PI_SANDBOX });
+    piReady = true;
+  } catch(e){
+    console.warn('Pi.init failed:', e);
+  }
+}
+
 // CSRF: primary source is the hidden input Django renders via {% csrf_token %}.
 // Fallback to the cookie in case the page is served outside normal Django views.
 function getCsrfToken(){
@@ -297,7 +355,7 @@ function getCsrfToken(){
 }
 
 /* ================================================================
-   reportToServer — POST to Django backend on load.
+   reportToServer — TELEGRAM ONLY. POST to Django backend on load.
    Sends the full initData string so the server can run:
      HMAC-SHA256(secret_key, data_check_string) == hash
    Returns { roomId, members, username, … } if the backend assigns
@@ -344,7 +402,140 @@ async function reportToServer() {
   return null;
 }
 
-const myName = (tgUser && (tgUser.first_name || tgUser.username)) || 'You';
+/* ================================================================
+   PI AUTH FLOW
+   1. Pi.authenticate(scopes, onIncompletePaymentFound) → accessToken
+   2. POST accessToken to YOUR backend (Authorization: Bearer …).
+      The backend calls GET https://api.minepi.com/v2/me with it,
+      which is the ONLY trustworthy proof of who the user is.
+      auth.user from the SDK is display-only — clients can fake it.
+   3. Backend replies { uid, username, ws_ticket }.
+   4. ws_ticket goes on the WebSocket URL (see wsUrl()).
+   ================================================================ */
+
+// REQUIRED by Pi.authenticate. Fires DURING authenticate() when an earlier
+// payment was left unfinished. No access token is available yet, so the
+// backend must authorise this by looking the payment up with the Server
+// API Key — not by a user session.
+function onIncompletePaymentFound(payment){
+  try {
+    return fetch(PI_INCOMPLETE_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRFToken': getCsrfToken(),
+      },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        paymentId: payment && payment.identifier,
+        txid: payment && payment.transaction ? payment.transaction.txid : null,
+      }),
+    }).catch(e => console.warn('Incomplete payment report failed:', e));
+  } catch(e){
+    console.warn('onIncompletePaymentFound error:', e);
+  }
+}
+
+let piAuthed = false;   // true once Pi.authenticate + backend verify both succeeded
+let piTicketAt = 0;     // when the current WS ticket was issued (ms)
+
+function withTimeout(promise, ms, msg){
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(msg)), ms);
+    promise.then(v => { clearTimeout(t); resolve(v); },
+                 e => { clearTimeout(t); reject(e); });
+  });
+}
+
+// Sends the stored Pi access token to the backend. The backend validates it
+// against Pi's /me endpoint, logs the user into the Django session (same as
+// the Telegram flow) and issues a fresh one-time WebSocket ticket.
+async function verifyPiOnServer(){
+  const res = await fetch(PI_VERIFY_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${piAccessToken}`,
+      'X-CSRFToken': getCsrfToken(),
+    },
+    credentials: 'same-origin',
+    body: JSON.stringify({ sandbox: PI_SANDBOX, platform: 'pi' }),
+  });
+  if (res.status === 401){
+    const e = new Error('Pi session expired. Please sign in again.');
+    e.expired = true;
+    throw e;
+  }
+  if (!res.ok) throw new Error('Server could not verify your Pi account (' + res.status + ').');
+
+  const data = await res.json().catch(() => null);
+  if (!data || !data.username) throw new Error('Server returned an invalid Pi login response.');
+
+  piUser = { uid: data.uid || null, username: data.username };
+  piWsTicket = data.ws_ticket || '';
+  piTicketAt = Date.now();
+  myUsername = data.username;
+  myName = data.username;
+}
+
+async function piLogin(){
+  if (!window.Pi || !piReady){
+    throw new Error('Pi SDK unavailable. Open this app in the Pi Browser.');
+  }
+  const auth = await withTimeout(
+    window.Pi.authenticate(PI_SCOPES, onIncompletePaymentFound),
+    90000, 'Pi sign-in timed out. Please try again.'
+  );
+  if (!auth || !auth.accessToken) throw new Error('Pi did not return an access token.');
+  piAccessToken = auth.accessToken;
+  await verifyPiOnServer();
+  piAuthed = true;
+  return piUser;
+}
+
+// WS tickets are one-time and short-lived. If the user sat on the page for a
+// while (or a previous attempt used the ticket), silently get a new one using
+// the access token we already have — no new Pi prompt.
+async function ensureFreshPiTicket(){
+  if (piWsTicket && (Date.now() - piTicketAt) < 40000) return;
+  try {
+    await verifyPiOnServer();
+  } catch(e){
+    if (e.expired) piAuthed = false;
+    throw e;
+  }
+}
+
+// Runs automatically on page load (like Telegram's reportToServer) and again
+// if the user taps "Retry Pi sign-in". The Join button stays disabled until
+// the user is authenticated.
+async function autoPiLogin(){
+  const btn = document.getElementById('join-btn');
+  const label = document.getElementById('join-label');
+  btn.disabled = true;
+  label.textContent = 'Signing in with Pi…';
+  setJoinHint('Authenticating with Pi Network…', false);
+  try {
+    await piLogin();
+    label.textContent = `Join as @${piUser.username}`;
+    setJoinHint(PI_SANDBOX ? '5 people max · voice + text · Pi Sandbox' : '5 people max · voice + text', false);
+    btn.disabled = false;
+  } catch(err){
+    console.warn('Pi login failed:', err);
+    piAuthed = false;
+    setJoinHint((err && err.message) ? err.message : 'Pi sign-in failed. Please try again.', true);
+    label.textContent = 'Retry Pi sign-in';
+    btn.disabled = false;
+  }
+}
+
+function setJoinHint(text, isError){
+  const el = document.getElementById('join-hint');
+  el.textContent = text;
+  el.classList.toggle('error', !!isError);
+}
+
+let myName = (tgUser && (tgUser.first_name || tgUser.username)) || 'You';
 
 /* ================================================================
    ROOM / MATCHMAKING
@@ -474,6 +665,10 @@ function applyRoomState(state){
    We diff usernames_in_camp against what we already know locally to
    add any brand-new members, and keep colors/ids stable across
    updates so avatars don't jump around when someone new joins.
+
+   NOTE: for Pi users, myUsername is the username your backend
+   returned from /api/pi/verify/ — it must match the string the
+   backend puts in usernames_in_camp for this user.
    ================================================================ */
 let myUsername = (tgUser && (tgUser.username || tgUser.first_name)) || '';
 const knownMembersByUsername = new Map(); // username -> member object
@@ -569,12 +764,16 @@ function handleIncomingChat(data){
 
 /* ================================================================
    WEBSOCKET
-   initData is appended as a query string param on the WS URL itself
-   (in addition to being sent in the first 'join' message) so the
-   Django Channels consumer can read it directly off the scope:
+   Auth travels on the WS URL query string, read by the Django
+   Channels consumer off the scope:
      query_string = self.scope.get('query_string', b'').decode('utf-8')
      query_data   = urllib.parse.parse_qs(query_string)
-     init_data    = query_data.get('initData', [''])[0]
+
+   Telegram : ?initData=…&platform=…&version=…
+   Pi       : ?auth=pi&ticket=<one-time ticket from /api/pi/verify/>
+              (falls back to ?piToken=<accessToken> if the backend
+               didn't issue a ticket — less safe, tokens end up in
+               server logs)
    ================================================================ */
 let ws = null;
 let connected = false;
@@ -582,9 +781,16 @@ let connected = false;
 function wsUrl(){
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
   const params = new URLSearchParams();
-  if (tgInitData) params.set('initData', tgInitData);
-  if (tgPlatform) params.set('platform', tgPlatform);
-  if (tgVersion)  params.set('version', tgVersion);
+  if (AUTH_MODE === 'pi'){
+    params.set('auth', 'pi');
+    if (piWsTicket)         params.set('ticket', piWsTicket);
+    else if (piAccessToken) params.set('piToken', piAccessToken);
+    params.set('sandbox', PI_SANDBOX ? '1' : '0');
+  } else {
+    if (tgInitData) params.set('initData', tgInitData);
+    if (tgPlatform) params.set('platform', tgPlatform);
+    if (tgVersion)  params.set('version', tgVersion);
+  }
   const qs = params.toString();
   return `${proto}${location.host}/wss/campfire/${qs ? '?' + qs : ''}`;
 }
@@ -602,8 +808,8 @@ function connectWebSocket(){
 
     socket.addEventListener('open', () => {
       // No payload sent here on purpose — auth travels entirely via the
-      // initData query string already attached to the WS URL. The
-      // backend identifies this connection from that alone.
+      // query string already attached to the WS URL. The backend
+      // identifies this connection from that alone.
     });
 
     socket.addEventListener('message', evt => {
@@ -643,6 +849,8 @@ function connectWebSocket(){
         pushMessage({ system:true, text:'Disconnected from the camp.' });
         document.getElementById('join-label').textContent = 'Rejoin the Campfire';
         document.getElementById('join-btn').disabled = false;
+        // Pi tickets are one-time use: re-run Pi login before rejoining.
+        piWsTicket = '';
       }
       stopStreamingMic();
       stopLilyChatter();
@@ -1625,10 +1833,10 @@ function ensureLabel(id, member){
   el.style.color = member.color;
   el.innerHTML = `
     <div class="name-row">
-      <span>${member.name}</span>
+      <span>${esc(member.name)}</span>
       ${member.isYou ? '<span class="you-tag">YOU</span>' : ''}
     </div>
-    <div class="bars" id="bars-${id}"><span></span><span></span><span></span></div>
+    <div class="bars" id="bars-${esc(id)}"><span></span><span></span><span></span></div>
   `;
   labelLayer.appendChild(el);
   labelEls.set(id, el);
@@ -1684,7 +1892,7 @@ function pushMessage({who, color, text, system}){
   const row = document.createElement('div');
   row.className = 'msg' + (system ? ' system' : '');
   if (system){ row.textContent = text; }
-  else { row.innerHTML = `<span class="who" style="color:${color}">${who}</span>${text}<span class="time">${timeNow()}</span>`; }
+  else { row.innerHTML = `<span class="who" style="color:${esc(color)}">${esc(who)}</span>${esc(text)}<span class="time">${timeNow()}</span>`; }
   chatLog.appendChild(row);
   chatLog.scrollTop = chatLog.scrollHeight;
 }
@@ -1867,14 +2075,8 @@ function monitorMic(){
 
    The frontend strips that header off every incoming binary frame to
    find out who it belongs to, then feeds the remaining bytes to that
-   user's player. This makes playback correct regardless of whether
-   mic_status arrives before/after/concurrently with the audio — it
-   doesn't depend on a side-channel "who's currently speaking" guess.
-   mic_status is still used (below) purely to drive the UI "speaking"
-   bars and to warm up a player before the first chunk lands.
-
-   See the matching backend snippet at the bottom of this file's
-   accompanying notes for the one-line consumer change this requires.
+   user's player. mic_status is still used (below) purely to drive the
+   UI "speaking" bars and to warm up a player before the first chunk.
    ================================================================ */
 const remoteAudioPlayers = new Map(); // username -> { audioEl, mediaSource, sourceBuffer, queue }
 const RECORDER_MIME_GUESS = 'audio/webm;codecs=opus';
@@ -2023,7 +2225,7 @@ document.getElementById('leave-btn').addEventListener('click', () => {
   if (localStream) localStream.getTracks().forEach(t=>t.stop());
   remoteAudioPlayers.forEach((_, username) => teardownRemoteAudioPlayer(username));
   if (ws) ws.close();
-  if (tg && tg.close) tg.close();
+  if (AUTH_MODE === 'telegram' && tg && tg.close) tg.close();
   else pushMessage({system:true,text:'Left the camp.'});
 });
 document.getElementById('copy-btn').addEventListener('click', () => {
@@ -2032,19 +2234,49 @@ document.getElementById('copy-btn').addEventListener('click', () => {
 
 /* ================================================================
    JOIN FLOW
+   Telegram : identity already known → open WebSocket directly.
+   Pi       : Pi.authenticate() → backend verifies token → open
+              WebSocket with the one-time ticket.
    ================================================================ */
 const joinBtn   = document.getElementById('join-btn');
 const joinLabel = document.getElementById('join-label');
 
 async function handleJoin(){
   joinBtn.disabled = true;
-  joinLabel.textContent = 'Connecting…';
   initAmbience();
   chatLog.innerHTML = '';
+  setJoinHint(AUTH_MODE === 'pi' ? '5 people max · voice + text · Pi sign-in' : '5 people max · voice + text', false);
 
+  // ---- Pi: user must already be authenticated (done on page load) ----
+  if (AUTH_MODE === 'pi' && !FORCE_DEMO){
+    if (!piAuthed){
+      await autoPiLogin();   // this tap was a retry of sign-in; user taps Join next
+      return;
+    }
+    try {
+      await ensureFreshPiTicket();
+    } catch(err){
+      console.warn('Pi ticket refresh failed:', err);
+      setJoinHint((err && err.message) ? err.message : 'Could not refresh your Pi session.', true);
+      joinLabel.textContent = piAuthed ? 'Try again' : 'Retry Pi sign-in';
+      joinBtn.disabled = false;
+      return;
+    }
+  }
+
+  joinLabel.textContent = 'Connecting…';
   const ok = await connectWebSocket();
   let gen;
   if (!ok){
+    if (AUTH_MODE === 'pi' && !FORCE_DEMO){
+      // Signed in with Pi but the camp server refused / didn't answer.
+      // Don't silently drop a real user into a fake demo room.
+      setJoinHint('Could not connect to the camp server. Please try again.', true);
+      joinLabel.textContent = 'Try again';
+      joinBtn.disabled = false;
+      piWsTicket = ''; // one-time ticket is spent; force a fresh login next try
+      return;
+    }
     applyRoomState(simulateRoom());
     gen = buildCamp();
     pushMessage({system:true, text:`You joined ${ROOM.id} (demo mode — no backend)`});
@@ -2079,17 +2311,27 @@ async function boot(){
     document.querySelector('#boot-screen .flame').textContent = '⚠️';
     return;
   }
-  const info = await reportToServer();
-  const username = info && (info.username || (info.user && info.user.username));
-  if (username) {
-    myUsername = username;
-    joinLabel.textContent = `Join as @${username}`;
+
+  if (AUTH_MODE === 'telegram'){
+    const info = await reportToServer();
+    const username = info && (info.username || (info.user && info.user.username));
+    if (username) {
+      myUsername = username;
+      joinLabel.textContent = `Join as @${username}`;
+    }
+  } else if (FORCE_DEMO){
+    joinLabel.textContent = 'Join (demo)';
+    setJoinHint('Demo mode — Pi sign-in skipped', false);
   }
 
   ROOM = simulatePreviewRoom();
   const gen = buildCamp();
   startDemoChatter(gen);
   simulateAmbientVoice(gen);
+
+  // Pi: authenticate right away on load (same idea as Telegram's reportToServer).
+  // The Join button stays disabled until this succeeds.
+  if (AUTH_MODE === 'pi' && !FORCE_DEMO) autoPiLogin();
 
   document.getElementById('boot-screen').style.opacity = '0';
   setTimeout(()=>{ document.getElementById('boot-screen').style.display='none'; }, 600);
