@@ -332,6 +332,8 @@ class adminconsumer(WebsocketConsumer):
                 }))
 
     def disconnect(self, close_code):
+        remove_from_group = async_to_sync(self.channel_layer.group_discard)("admin_group", self.channel_name)
+        return remove_from_group
         print(f"DEBUG: Admin disconnected (code {close_code})")
     def admin_connected(self, event):
         self.send(text_data=json.dumps({
