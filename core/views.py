@@ -20,6 +20,7 @@ PI_FRAME_ANCESTORS = (
     "frame-ancestors 'self' https://sandbox.minepi.com "
     "https://app-cdn.minepi.com https://minepi.com"
 )
+AUTH_BACKEND = "django.contrib.auth.backends.ModelBackend"
 
 
 def validation_key(request):
@@ -49,7 +50,7 @@ def verify_telegram_web_app(init_data_string, bot_token):
     return None
 
 
-@xframe_options_exempt          # <- this is the page Pi Sandbox puts in an iframe
+@xframe_options_exempt          # the page Pi Sandbox puts in an iframe
 @csrf_exempt
 def home(request):
     if request.method == 'POST':
@@ -74,9 +75,10 @@ def home(request):
                     'is_premium': user_data.get('is_premium', False),
                 },
             )
-            login(request, user)
-            return JsonResponse({'status': 'success', 'user': user.username})
+            login(request, user, backend=AUTH_BACKEND)
+            return JsonResponse({'status': 'success', 'user': user.username, 'username': user.username})
 
+        # Browser testing: one stable slot per browser session
         browser_number = request.session.get('browser_user_number')
         if browser_number not in range(1, 9):
             browser_number = 1
@@ -89,8 +91,9 @@ def home(request):
     return response
 
 
-@csrf_exempt
+@csrf_exempt  # authenticated by the Pi access token, not by a CSRF cookie
 def piauth(request):
+    """POST /api/pi/verify/  — Authorization: Bearer <Pi accessToken>"""
     if request.method != "POST":
         return JsonResponse({"error": "method"}, status=405)
 
@@ -98,39 +101,63 @@ def piauth(request):
     if not auth.startswith("Bearer "):
         return JsonResponse({"error": "unauthorized"}, status=401)
 
-    access_token = auth.removeprefix("Bearer ").strip()
-    if not access_token:
-        return JsonResponse({"error": "unauthorized"}, status=401)
-
     try:
-        pi_response = requests.get(
-            f"{PI_API}/me",
-            headers={"Authorization": f"Bearer {access_token}"},
-            timeout=10,
-        )
+        r = requests.get(f"{PI_API}/me", headers={"Authorization": auth}, timeout=10)
     except requests.RequestException:
-        return JsonResponse({"error": "Pi verification unavailable"}, status=502)
-
-    if pi_response.status_code == 401:
+        return JsonResponse({"error": "pi api unreachable"}, status=502)
+    if r.status_code != 200:
         return JsonResponse({"error": "unauthorized"}, status=401)
-    if not pi_response.ok:
-        return JsonResponse({"error": "Pi verification failed"}, status=502)
 
-    try:
-        me = pi_response.json()
-    except ValueError:
-        return JsonResponse({"error": "Invalid Pi response"}, status=502)
-    if not isinstance(me, dict) or not me.get("uid") or not me.get("username"):
-        return JsonResponse({"error": "Invalid Pi response"}, status=502)
+    me = r.json()  # {"uid": "...", "username": "..."}
 
+    # Same idea as Telegram: find/create the user, then log them into the session.
     user, _ = Myuser.objects.get_or_create(
         piID=me["uid"],
-        defaults={"username": f"pi_{me['username']}"},   # prefix avoids clashing with Telegram names
+        defaults={"username": f"pi_{me['username']}"},
     )
-    login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+    login(request, user, backend=AUTH_BACKEND)
 
+    # One-time WebSocket ticket (backup for when the iframe blocks cookies).
+    # The username stored here is exactly what the consumer will use.
     ticket = secrets.token_urlsafe(32)
-    cache.set(f"pi_ws_ticket:{ticket}",
-              {"uid": me["uid"], "username": user.username},
-              timeout=120)
+    cache.set(
+        f"pi_ws_ticket:{ticket}",
+        {"uid": me["uid"], "username": user.username},
+        timeout=120,
+    )
     return JsonResponse({"uid": me["uid"], "username": user.username, "ws_ticket": ticket})
+
+
+@csrf_exempt
+def pi_payment_incomplete(request):
+    """POST /api/pi/payments/incomplete/ — only fires if a payment was left unfinished."""
+    if request.method != "POST":
+        return JsonResponse({"error": "method"}, status=405)
+
+    try:
+        body = json.loads(request.body or "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "bad json"}, status=400)
+
+    payment_id = body.get("paymentId")
+    txid = body.get("txid")
+    if not payment_id:
+        return JsonResponse({"error": "missing paymentId"}, status=400)
+
+    headers = {"Authorization": f"Key {settings.PI_API_KEY}"}   # server API key, never in the frontend
+    try:
+        p = requests.get(f"{PI_API}/payments/{payment_id}", headers=headers, timeout=10)
+        if p.status_code != 200:
+            return JsonResponse({"error": "payment not found"}, status=404)
+        if txid:
+            c = requests.post(
+                f"{PI_API}/payments/{payment_id}/complete",
+                headers={**headers, "Content-Type": "application/json"},
+                json={"txid": txid},
+                timeout=10,
+            )
+            return JsonResponse(c.json(), status=c.status_code)
+    except requests.RequestException:
+        return JsonResponse({"error": "pi api unreachable"}, status=502)
+
+    return JsonResponse({"ok": True})

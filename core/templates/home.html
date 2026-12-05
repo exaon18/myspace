@@ -799,7 +799,7 @@ function connectWebSocket(){
   return new Promise(resolve => {
     let settled = false;
     const finish = ok => { if (!settled){ settled = true; clearTimeout(timer); resolve(ok); } };
-    const timer = setTimeout(() => finish(false), 4000);
+    const timer = setTimeout(() => { console.warn('WS: no open event within 10s'); finish(false); }, 10000);
 
     let socket;
     try { socket = new WebSocket(wsUrl()); } catch(e){ finish(false); return; }
@@ -807,9 +807,12 @@ function connectWebSocket(){
     ws.binaryType = 'arraybuffer'; // mic audio chunks arrive as ArrayBuffer, ready for MediaSource
 
     socket.addEventListener('open', () => {
-      // No payload sent here on purpose — auth travels entirely via the
-      // query string already attached to the WS URL. The backend
-      // identifies this connection from that alone.
+      // The server only accepts the handshake AFTER it has validated the
+      // login (it closes before accept() otherwise), so 'open' means we are
+      // authenticated and in. We no longer wait for the 'user_joined'
+      // message to decide success — it just fills in the roster when it arrives.
+      console.log('WS open');
+      finish(true);
     });
 
     socket.addEventListener('message', evt => {
@@ -823,10 +826,11 @@ function connectWebSocket(){
 
       let data;
       try { data = JSON.parse(evt.data); } catch(e){ return; }
+      console.log('WS message:', data.type, data);
 
       if (data.type === 'user_joined'){
-        applyUserJoined(data);
-        finish(true);
+        try { applyUserJoined(data); }
+        finally { finish(true); }   // the server accepted us even if rendering threw
       } else if (data.type === 'chat'){
         handleIncomingChat(data);
       } else if (data.type === 'user_left' || data.type === 'member_left'){
@@ -841,12 +845,13 @@ function connectWebSocket(){
       }
     });
 
-    socket.addEventListener('close', () => {
+    socket.addEventListener('close', (evt) => {
+      console.warn('WS closed — code:', evt.code, 'reason:', evt.reason, 'wasConnected:', connected);
       if (connected){
         connected = false;
         autoRotate = true;
         document.body.classList.remove('connected');
-        pushMessage({ system:true, text:'Disconnected from the camp.' });
+        pushMessage({ system:true, text:`Disconnected from the camp (code ${evt.code}).` });
         document.getElementById('join-label').textContent = 'Rejoin the Campfire';
         document.getElementById('join-btn').disabled = false;
         // Pi tickets are one-time use: re-run Pi login before rejoining.
@@ -2266,6 +2271,7 @@ async function handleJoin(){
 
   joinLabel.textContent = 'Connecting…';
   const ok = await connectWebSocket();
+  if (!ok && ws){ try { ws.close(); } catch(e){} }   // avoid a ghost connection on the server
   let gen;
   if (!ok){
     if (AUTH_MODE === 'pi' && !FORCE_DEMO){

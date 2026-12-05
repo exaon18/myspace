@@ -1,81 +1,58 @@
-from channels.generic.websocket import WebsocketConsumer
+import json
+import random
 import secrets
 import string
-import random
-from core.models import Myuser
-from asgiref.sync import async_to_sync
+import urllib.parse
+import hmac
+import hashlib
 
-from myspace import settings
+from asgiref.sync import async_to_sync
+from channels.generic.websocket import WebsocketConsumer
+from django.conf import settings
+from django.core.cache import cache
+
 
 def generate_random_code():
-    # This generates a string of 6 random digits (0-9)
+    # 6 random digits (0-9)
     return ''.join(secrets.choice(string.digits) for _ in range(6))
-import urllib.parse
-import hmac
-import hashlib
-import json
 
-import urllib.parse
-import hmac
-import hashlib
-import json
-
-import urllib.parse
-import hmac
-import hashlib
-import json
 
 def verify_telegram_web_app(raw_init_data, bot_token):
-    # 1. Parse the query string properly. 
-    # Do NOT include the 'initData=' prefix if your variable already contains the full string.
-    # If the input still has 'initData=', strip it first:
+    # If the input still has the 'initData=' prefix, strip it first
     if raw_init_data.startswith("initData="):
         raw_init_data = raw_init_data.split("initData=", 1)[1]
-    
-    # 2. Decode the URL-encoded string once
+
+    # Decode the URL-encoded string once, then parse
     decoded_string = urllib.parse.unquote(raw_init_data)
-    
-    # 3. Parse into a dictionary
     parsed_data = urllib.parse.parse_qs(decoded_string)
-    
+
     if 'hash' not in parsed_data:
         return None
-    
-    # 4. Extract hash and sort keys alphabetically
+
     received_hash = parsed_data.pop('hash')[0]
-    sorted_keys = sorted(parsed_data.keys())
-    
-    # 5. Build the data_check_string exactly as Telegram requires:
-    # key1=value1\nkey2=value2...
-    data_check_list = []
-    for key in sorted_keys:
-        data_check_list.append(f"{key}={parsed_data[key][0]}")
-    data_check_string = "\n".join(data_check_list)
-    
-    # 6. Generate the secret key (HMAC-SHA256 of "WebAppData" with your bot token)
+    data_check_string = "\n".join(
+        f"{key}={parsed_data[key][0]}" for key in sorted(parsed_data.keys())
+    )
+
     secret_key = hmac.new(
-        "WebAppData".encode(), 
-        bot_token.encode(), 
+        "WebAppData".encode(),
+        bot_token.encode(),
         hashlib.sha256
     ).digest()
-    
-    # 7. Generate the hash to compare
+
     calculated_hash = hmac.new(
-        secret_key, 
-        data_check_string.encode(), 
+        secret_key,
+        data_check_string.encode(),
         hashlib.sha256
     ).hexdigest()
-    
-    # Compare
+
     if hmac.compare_digest(calculated_hash, received_hash):
         return json.loads(parsed_data['user'][0])
-    
     return None
+
+
 def Assign_mafia_roles(users):
-    """
-    Assigns mafia roles to a list of users.
-    The number of mafia members is determined by the total number of users.
-    """
+    """Assigns mafia roles to a list of users (needs at least 3)."""
     if len(users) < 3:
         raise ValueError("At least 3 users are required to assign roles")
 
@@ -85,25 +62,62 @@ def Assign_mafia_roles(users):
     roles[selected_users[1]] = "angel"
     roles[selected_users[2]] = "detective"
     return roles
-# Example usage:
+
+
 code = generate_random_code()
-campid=[]
-campstat={}
+campid = []
+campstat = {}
+MAX_USERS = 8
 print(f"Your 6-digit code is: {code}")
+
+
 class CampfireConsumer(WebsocketConsumer):
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Defaults so receive()/disconnect() are safe even if connect() bailed early
+        self.camp_id = None
+        self.username = None
+        self.tgID = None
+        self.first_name = None
+
+    # ------------------------------------------------------------------
+    # Pi Network auth: session first (set by login() in the piauth view),
+    # then the one-time ticket issued by /api/pi/verify/.
+    # ------------------------------------------------------------------
+    def authenticate_pi(self, query_data):
+        user = self.scope.get("user")
+        if user and getattr(user, "is_authenticated", False) and getattr(user, "piID", None):
+            return {"id": user.pk, "username": user.username}
+
+        ticket = query_data.get("ticket", [""])[0]
+        if not ticket:
+            return None
+        key = f"pi_ws_ticket:{ticket}"
+        data = cache.get(key)
+        if not data:
+            return None
+        cache.delete(key)  # single use
+        return {"id": data["uid"], "username": data["username"]}
+
     def connect(self):
-        # 1. Get query string
         query_string = self.scope.get('query_string', b'').decode('utf-8')
         query_data = urllib.parse.parse_qs(query_string)
-        
-        # 2. Extract initData
         init_data = query_data.get('initData', [None])[0]
+        auth_mode = query_data.get('auth', [None])[0]
 
-        if init_data:
-            print(settings.BOT_APIKEY)
-            # VALIDATION: Use your function
+        user_data = None
+
+        if auth_mode == 'pi':
+            user_data = self.authenticate_pi(query_data)
+            if not user_data:
+                print("DEBUG: Pi auth failed (no valid session or ticket)")
+                self.close(code=4401)
+                return
+        elif init_data:
             user_data = verify_telegram_web_app(init_data, settings.BOT_APIKEY)
         else:
+            # Browser testing: keep one stable slot per browser session
             session = self.scope.get('session')
             browser_number = session.get('browser_user_number') if session else None
             active_usernames = next(iter(campstat.values()), {}).get('usernames', [])
@@ -116,201 +130,174 @@ class CampfireConsumer(WebsocketConsumer):
                 if session is not None:
                     session['browser_user_number'] = browser_number
                     session.save()
-            browser_username = f"user {browser_number}"
-            user_data = {'username': browser_username}
+            user_data = {'username': f"user {browser_number}"}
 
-        # CRITICAL: Check if user_data is actually a dictionary
-        if user_data and isinstance(user_data, dict):
-                self.tgID = user_data.get('id')
-                self.username = user_data.get('username') or f"User{self.tgID}"
-                self.first_name = user_data.get('first_name')
-                if len(campid)==0:
-                    print("DEBUG: No existing camp, creating new one.")
-                    print(f"DEBUG : CURRENT STATE OF campstat: {campstat} AND campid: {campid}")
-                    self.camp_id = generate_random_code()
-                    campid.append(self.camp_id)
-                    campstat[self.camp_id]={"users":1, "usernames":[self.username]}
-                
-                # Join the group
-                    async_to_sync(self.channel_layer.group_add)(self.camp_id,
-                                                             self.channel_name)
-                
-                    self.accept()
-                    print(f"DEBUG: User {self.username} connected to camp {self.camp_id} usernames in camp: \\n{campstat[self.camp_id]['usernames']}")
-                    return async_to_sync(self.channel_layer.group_send)(
-                        self.camp_id,
-                        {
-                            "type": "user_joined",
-                            "message": f"{self.username} has joined the campfire!",
-                            'user': self.username,
-                            'camp_id': self.camp_id,
-                            'users_in_camp': campstat[self.camp_id]["users"],
-                            'usernames_in_camp': campstat[self.camp_id]["usernames"],
-                        }
-                    )
-                else:
-                    self.camp_id=campid[0]
-                    if campstat[self.camp_id]["users"]<8:
-                        campstat[self.camp_id]["users"]+=1
-                        campstat[self.camp_id]["usernames"].append(self.username)
-                        if campstat[self.camp_id]["users"] == 8:
-                            campstat[self.camp_id]["roles"] = Assign_mafia_roles(
-                                campstat[self.camp_id]["usernames"]
-                            )
-                        async_to_sync(self.channel_layer.group_add)(self.camp_id,
-                                                                self.channel_name)
-                
-                        self.accept()
-                        print(f"DEBUG: User {self.username} joined existing camp \\n {self.camp_id}. Total users now: {campstat[self.camp_id]['users']}\\n Usernames: {campstat[self.camp_id]['usernames']} ROLES ASSIGNED:\\n {campstat[self.camp_id].get('roles')}")
-                        async_to_sync(self.channel_layer.group_send)(
-                        self.camp_id,
-                        {
-                            "type": "user_joined",
-                            "message": f"{self.username} has joined the campfire!",
-                            'user': self.username,
-                            'camp_id': self.camp_id,
-                            'users_in_camp': campstat[self.camp_id]["users"],
-                            'usernames_in_camp': campstat[self.camp_id]["usernames"],
-                        }
-                    )
-                        return async_to_sync(self.channel_layer.group_send)(
-                            self.camp_id, {
-                                "type": "game_started",
-                            }
-                        )
-                    elif campstat[self.camp_id]["users"] >= 8:
-                        self.camp_id=generate_random_code()
-                        campid[0]=self.camp_id
-                        campstat[self.camp_id]={"users":1, "usernames":[self.username]}
-                        async_to_sync(self.channel_layer.group_add)(self.camp_id,
-                                                                self.channel_name)
-                        self.accept()
-                        return async_to_sync(self.channel_layer.group_send)(
-                        self.camp_id,
-                        {
-                            "type": "user_joined",
-                            "message": f"{self.username} has joined the campfire!",
-                            'user': self.username,
-                            'camp_id': self.camp_id,
-                            'users_in_camp': campstat[self.camp_id]["users"],
-                            'usernames_in_camp': campstat[self.camp_id]["usernames"],
-                        }
-                    )
-        else:
+        if not (user_data and isinstance(user_data, dict)):
             print("DEBUG: Validation returned None or invalid data")
+            self.close()
+            return
 
-        # Reject if anything went wrong
-        self.close()
-   
+        self.tgID = user_data.get('id')
+        self.username = user_data.get('username') or f"User{self.tgID}"
+        self.first_name = user_data.get('first_name')
+
+        if len(campid) == 0:
+            # No camp yet: create one
+            self.camp_id = generate_random_code()
+            campid.append(self.camp_id)
+            campstat[self.camp_id] = {"users": 1, "usernames": [self.username]}
+
+            async_to_sync(self.channel_layer.group_add)(self.camp_id, self.channel_name)
+            self.accept()
+            print(f"DEBUG: User {self.username} connected to camp {self.camp_id} usernames: {campstat[self.camp_id]['usernames']}")
+            self._broadcast_joined()
+            return
+
+        self.camp_id = campid[0]
+        if campstat[self.camp_id]["users"] < MAX_USERS:
+            campstat[self.camp_id]["users"] += 1
+            campstat[self.camp_id]["usernames"].append(self.username)
+            if campstat[self.camp_id]["users"] == MAX_USERS:
+                campstat[self.camp_id]["roles"] = Assign_mafia_roles(
+                    campstat[self.camp_id]["usernames"]
+                )
+            async_to_sync(self.channel_layer.group_add)(self.camp_id, self.channel_name)
+            self.accept()
+            print(f"DEBUG: User {self.username} joined {self.camp_id}. Total: {campstat[self.camp_id]['users']} Usernames: {campstat[self.camp_id]['usernames']}")
+            self._broadcast_joined()
+            if campstat[self.camp_id]["users"] == MAX_USERS:
+                async_to_sync(self.channel_layer.group_send)(
+                    self.camp_id, {"type": "game_started"}
+                )
+        else:
+            # Current camp is full: start a fresh one
+            self.camp_id = generate_random_code()
+            campid[0] = self.camp_id
+            campstat[self.camp_id] = {"users": 1, "usernames": [self.username]}
+            async_to_sync(self.channel_layer.group_add)(self.camp_id, self.channel_name)
+            self.accept()
+            self._broadcast_joined()
+
+    def _broadcast_joined(self):
+        async_to_sync(self.channel_layer.group_send)(
+            self.camp_id,
+            {
+                "type": "user_joined",
+                "message": f"{self.username} has joined the campfire!",
+                'user': self.username,
+                'camp_id': self.camp_id,
+                'users_in_camp': campstat[self.camp_id]["users"],
+                'usernames_in_camp': list(campstat[self.camp_id]["usernames"]),
+            }
+        )
+
     def receive(self, text_data=None, bytes_data=None):
+        if not self.camp_id:
+            return
+
         if bytes_data:
-            if self.username is None:
-                self.username = f"User{self.tgID}"
             async_to_sync(self.channel_layer.group_send)(
                 self.camp_id,
                 {
                     "type": "voice_stream",
                     "bytes": bytes_data,
                     "sender_channel": self.channel_name,
-                    'user': self.username
+                    'user': self.username,
                 }
             )
             return
 
-        data_type=json.loads(text_data).get('type')
-        if data_type=="chat":
-            data = json.loads(text_data)
-            message=data.get('message')
-            print(f"DEBUG: Received chat message: {message} from user: {self.username} in camp {self.camp_id}")
-            async_to_sync(self.channel_layer.group_send)(
-                self.camp_id,
-                {
-                    "type": "chat",
-                    "message": message,
-                    'user': data.get('user'),
-                }
-            )
-        elif data_type=="mic_status":
-            data = json.loads(text_data)
-            mic_status=data.get('status')
-            print(f"DEBUG: Received mic status: {mic_status} from user: {self.username} in camp {self.camp_id}")
-            async_to_sync(self.channel_layer.group_send)(
-                self.camp_id,
-                {
-                    "type": "mic_status",
-                    "mic_status": mic_status,
-                    'user': data.get('user'),
-                }
-            )
-    def disconnect(self, close_code):
-        campstat[self.camp_id]["users"]-=1
-        campstat[self.camp_id]["usernames"].remove(self.username)
-        if campstat[self.camp_id]["users"]==0:
-            del campstat[self.camp_id]
-            campid.remove(self.camp_id)
-        async_to_sync(self.channel_layer.group_discard)(self.camp_id,
-                                                        self.channel_name)
-        return async_to_sync(self.channel_layer.group_send)(self.camp_id,
-                                                 {  
-                                                     "type": "user_left",
-                                                     "message": f"{self.username} has left the campfire.",
-                                                     'user': self.username,
-                                                     'camp_id': self.camp_id,
-                                                 })
+        try:
+            data = json.loads(text_data or "{}")
+        except json.JSONDecodeError:
+            return
+        data_type = data.get('type')
 
+        # The sender name always comes from the authenticated connection,
+        # never from what the client claims in the message.
+        if data_type == "chat":
+            message = data.get('message')
+            if not message:
+                return
+            print(f"DEBUG: chat from {self.username} in camp {self.camp_id}: {message}")
+            async_to_sync(self.channel_layer.group_send)(
+                self.camp_id,
+                {"type": "chat", "message": str(message)[:200], 'user': self.username}
+            )
+        elif data_type == "mic_status":
+            mic_status = bool(data.get('status'))
+            async_to_sync(self.channel_layer.group_send)(
+                self.camp_id,
+                {"type": "mic_status", "mic_status": mic_status, 'user': self.username}
+            )
+
+    def disconnect(self, close_code):
+        camp_id = self.camp_id
+        username = self.username
+        print(f"DEBUG: {username} disconnected from {camp_id} (code {close_code})")
+        if not camp_id or camp_id not in campstat:
+            return
+
+        campstat[camp_id]["users"] -= 1
+        if username in campstat[camp_id]["usernames"]:
+            campstat[camp_id]["usernames"].remove(username)
+        if campstat[camp_id]["users"] <= 0:
+            del campstat[camp_id]
+            if camp_id in campid:
+                campid.remove(camp_id)
+
+        async_to_sync(self.channel_layer.group_discard)(camp_id, self.channel_name)
+        async_to_sync(self.channel_layer.group_send)(
+            camp_id,
+            {
+                "type": "user_left",
+                "message": f"{username} has left the campfire.",
+                'user': username,
+                'camp_id': camp_id,
+            }
+        )
+
+    # ---------------- group event handlers ----------------
     def chat(self, event):
-        message = event["message"]
-        user = event["user"]
-        # Send the message to WebSocket
         self.send(text_data=json.dumps({
             'type': 'chat',
-            'message': message,
-            'user': user
+            'message': event["message"],
+            'user': event["user"],
         }))
+
     def voice_stream(self, event):
         if self.channel_name != event["sender_channel"]:
-            
-            username = event["user"]                       # the speaker's username
-            name_bytes = username.encode("utf-8")
+            name_bytes = event["user"].encode("utf-8")
             header = bytes([len(name_bytes)]) + name_bytes  # 1 byte length + UTF-8 name
             self.send(bytes_data=header + event["bytes"])
+
     def mic_status(self, event):
-        mic_status = event["mic_status"]
-        print(f"DEBUG: Broadcasting mic status: {mic_status} to camp {self.camp_id}")
-        user = event["user"]
-        # Send the mic status to WebSocket
         self.send(text_data=json.dumps({
             'type': 'mic_status',
-            'mic_status': mic_status,
-            'user': user
+            'mic_status': event["mic_status"],
+            'user': event["user"],
         }))
+
     def user_left(self, event):
-        
-        message = event["message"]
-        print(f"DEBUG: Broadcasting message: {message} to camp {self.camp_id}")
-        # Send the message to WebSocket
         self.send(text_data=json.dumps({
             'type': 'user_left',
-            'message': message,
+            'message': event["message"],
             'user': event['user'],
             'camp_id': event['camp_id'],
         }))
+
     def user_joined(self, event):
-        message = event["message"]
-        print(f"DEBUG: Broadcasting message: {message} to camp {self.camp_id} with users: {event['usernames_in_camp']}")
-        # Send the message to WebSocket
         self.send(text_data=json.dumps({
             'type': 'user_joined',
-            'message': message,
+            'message': event["message"],
             'user': event['user'],
             'camp_id': event['camp_id'],
             'users_in_camp': event['users_in_camp'],
             'usernames_in_camp': event['usernames_in_camp'],
         }))
+
     def game_started(self, event):
-        print(f"DEBUG: Broadcasting game started to camp {self.camp_id} with roles: {campstat[self.camp_id].get('roles')}")
-        # Send the message to WebSocket
         self.send(text_data=json.dumps({
             'type': 'game_started',
-            'roles': campstat[self.camp_id].get('roles', {}),
+            'roles': campstat.get(self.camp_id, {}).get('roles', {}),
         }))
