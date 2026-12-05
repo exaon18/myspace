@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Secure administrator sign in." />
+  <meta name="theme-color" content="#0b1120" />
+  <title>Admin Sign In</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-hover: #1e293b;
+      --input-bg: #0b1120;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --placeholder: #64748b;
+      --border: #263244;
+      --primary: #2563eb;
+      --primary-hover: #3b82f6;
+      --focus: #60a5fa;
+      --danger: #fca5a5;
+      --danger-bg: rgba(127, 29, 29, 0.28);
+      --danger-border: #7f1d1d;
+      --success: #86efac;
+      --success-bg: rgba(20, 83, 45, 0.28);
+      --success-border: #166534;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body { height: 100%; }
+
+    body {
+      margin: 0;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-size: 16px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 420px;
+      padding: 40px 36px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 16px 40px -16px rgba(0, 0, 0, 0.6);
+      animation: rise 0.5s ease-out both;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 28px;
+    }
+
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--primary);
+      color: #ffffff;
+    }
+
+    .brand-name {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    h1 {
+      margin: 0 0 6px;
+      font-size: 24px;
+      font-weight: 700;
+      line-height: 1.25;
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      margin: 0 0 28px;
+      font-size: 15px;
+      color: var(--muted);
+    }
+
+    .form-message {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      margin: 0 0 20px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    .form-message[hidden] { display: none; }
+
+    .form-message.error {
+      background: var(--danger-bg);
+      color: var(--danger);
+      border: 1px solid var(--danger-border);
+    }
+
+    .form-message.success {
+      background: var(--success-bg);
+      color: var(--success);
+      border: 1px solid var(--success-border);
+    }
+
+    .field { margin-bottom: 18px; }
+
+    label {
+      display: block;
+      margin-bottom: 6px;
+      font-size: 14px;
+      font-weight: 500;
+    }
+
+    .input-wrap { position: relative; }
+
+    input[type="text"],
+    input[type="password"] {
+      width: 100%;
+      height: 44px;
+      padding: 0 12px;
+      font: inherit;
+      color: var(--text);
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .password-wrap input { padding-right: 48px; }
+
+    input::placeholder { color: var(--placeholder); }
+
+    input:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px var(--focus);
+    }
+
+    input[aria-invalid="true"] { border-color: var(--danger); }
+
+    .toggle-password {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      display: grid;
+      place-items: center;
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    .toggle-password:hover {
+      color: var(--text);
+      background: var(--surface-hover);
+    }
+
+    .toggle-password:focus-visible {
+      outline: 3px solid var(--focus);
+      outline-offset: 0;
+    }
+
+    .submit {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      height: 46px;
+      margin-top: 8px;
+      font: inherit;
+      font-weight: 600;
+      color: #ffffff;
+      background: var(--primary);
+      border: 0;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: background-color 0.15s ease;
+    }
+
+    .submit:hover:not(:disabled) { background: var(--primary-hover); }
+
+    .submit:focus-visible {
+      outline: 3px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    .submit:disabled {
+      cursor: progress;
+      opacity: 0.85;
+    }
+
+    .spinner {
+      display: none;
+      width: 16px;
+      height: 16px;
+      border: 2px solid rgba(255, 255, 255, 0.4);
+      border-top-color: #ffffff;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+
+    .submit[aria-busy="true"] .spinner { display: inline-block; }
+
+    .footer {
+      margin: 24px 0 0;
+      text-align: center;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    @keyframes rise {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: none; }
+    }
+
+    @media (max-width: 480px) {
+      .card { padding: 32px 24px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <header class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z" />
+          <path d="M9 12l2 2 4-4" />
+        </svg>
+      </span>
+      <span class="brand-name">Admin Console</span>
+    </header>
+
+    <h1>Sign in</h1>
+    <p class="subtitle">Enter your administrator credentials to continue.</p>
+
+    <p id="form-message" class="form-message error" role="alert" hidden></p>
+
+    <form id="login-form" novalidate>
+      <div class="field">
+        <label for="username">Username</label>
+        <input
+          id="username"
+          name="username"
+          type="text"
+          autocomplete="username"
+          autocapitalize="none"
+          spellcheck="false"
+          placeholder="Enter your username"
+          required
+        />
+      </div>
+
+      <div class="field">
+        <label for="password">Password</label>
+        <div class="input-wrap password-wrap">
+          <input
+            id="password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            placeholder="Enter your password"
+            required
+          />
+          <button type="button" id="toggle-password" class="toggle-password" aria-label="Show password">
+            <svg id="icon-eye" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <button type="submit" id="submit-button" class="submit">
+        <span class="spinner" aria-hidden="true"></span>
+        <span class="submit-label">Sign in</span>
+      </button>
+    </form>
+
+    <p class="footer">Authorized administrators only.</p>
+  </main>
+
+  <script>
+    (() => {
+      const CONFIG = {
+        loginUrl: '/admin-login/',
+        dashboardUrl: 'ad-dashboard/',
+      };
+
+      const form = document.getElementById('login-form');
+      const usernameInput = document.getElementById('username');
+      const passwordInput = document.getElementById('password');
+      const submitButton = document.getElementById('submit-button');
+      const submitLabel = submitButton.querySelector('.submit-label');
+      const message = document.getElementById('form-message');
+      const togglePasswordButton = document.getElementById('toggle-password');
+
+      const getCookie = (name) => {
+        const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
+        return match ? decodeURIComponent(match[1]) : '';
+      };
+
+      const showMessage = (text, type) => {
+        message.textContent = text;
+        message.className = `form-message ${type}`;
+        message.hidden = false;
+      };
+
+      const hideMessage = () => {
+        message.hidden = true;
+        message.textContent = '';
+      };
+
+      const setLoading = (isLoading) => {
+        submitButton.disabled = isLoading;
+        submitButton.setAttribute('aria-busy', String(isLoading));
+        submitLabel.textContent = isLoading ? 'Signing in…' : 'Sign in';
+      };
+
+      const markInvalid = (input, isInvalid) => {
+        if (isInvalid) {
+          input.setAttribute('aria-invalid', 'true');
+        } else {
+          input.removeAttribute('aria-invalid');
+        }
+      };
+
+      const validate = () => {
+        const usernameMissing = !usernameInput.value.trim();
+        const passwordMissing = !passwordInput.value;
+
+        markInvalid(usernameInput, usernameMissing);
+        markInvalid(passwordInput, passwordMissing);
+
+        if (usernameMissing || passwordMissing) {
+          showMessage('Please enter both your username and password.', 'error');
+          (usernameMissing ? usernameInput : passwordInput).focus();
+          return false;
+        }
+        return true;
+      };
+
+      togglePasswordButton.addEventListener('click', () => {
+        const isHidden = passwordInput.type === 'password';
+        passwordInput.type = isHidden ? 'text' : 'password';
+        togglePasswordButton.setAttribute('aria-label', isHidden ? 'Hide password' : 'Show password');
+        passwordInput.focus();
+      });
+
+      [usernameInput, passwordInput].forEach((input) => {
+        input.addEventListener('input', () => markInvalid(input, false));
+      });
+
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        hideMessage();
+
+        if (!validate()) return;
+
+        setLoading(true);
+        let redirecting = false;
+
+        try {
+          const response = await fetch('', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              'X-CSRFToken': getCookie('csrftoken'),
+            },
+            body: JSON.stringify({
+              username: usernameInput.value.trim(),
+              password: passwordInput.value,
+            }),
+          });
+
+          const data = await response.json().catch(() => ({}));
+
+          if (response.ok && data.status === 'success') {
+            redirecting = true;
+            showMessage(data.message || 'Signed in. Redirecting…', 'success');
+            window.location.assign(CONFIG.dashboardUrl);
+            return;
+          }
+
+          showMessage(data.message || 'Invalid credentials or insufficient permissions.', 'error');
+          passwordInput.value = '';
+          passwordInput.focus();
+        } catch {
+          showMessage('Network error. Check your connection and try again.', 'error');
+        } finally {
+          if (!redirecting) setLoading(false);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

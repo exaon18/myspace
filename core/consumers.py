@@ -301,3 +301,45 @@ class CampfireConsumer(WebsocketConsumer):
             'type': 'game_started',
             'roles': campstat.get(self.camp_id, {}).get('roles', {}),
         }))
+class adminconsumer(WebsocketConsumer):
+    def connect(self):
+        user = self.scope.get("user")
+        if user and user.is_authenticated and user.is_staff:
+            self.accept()
+            print("DEBUG: Admin connected")
+        else:
+            self.close()
+        async_to_sync(self.channel_layer.group_add)("admin_group", self.channel_name)
+        return async_to_sync(self.channel_layer.group_send)(
+            "admin_group",
+            {
+                "type": "admin_connected",
+                "message": f"Admin {user.username} connected.",
+            }
+        )
+    def receive(self, text_data=None, bytes_data=None):
+        if text_data:
+            try:
+                data = json.loads(text_data)
+            except json.JSONDecodeError:
+                return
+            action = data.get('type')
+            print(campstat)
+            if action == 'get_camp_status':
+                self.send(text_data=json.dumps({
+                    'type': 'camp_status',
+                    'campstat': campstat,
+                }))
+
+    def disconnect(self, close_code):
+        print(f"DEBUG: Admin disconnected (code {close_code})")
+    def admin_connected(self, event):
+        self.send(text_data=json.dumps({
+            'type': 'admin_connected',
+            'message': event["message"],
+        }))
+    def get_camp_status(self, event):
+        self.send(text_data=json.dumps({
+            'type': 'camp_status',
+            'campstat': event["campstat"],
+        }))

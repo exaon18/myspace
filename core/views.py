@@ -12,6 +12,8 @@ from django.http import FileResponse, JsonResponse
 from django.shortcuts import render
 from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.decorators.csrf import csrf_exempt
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth import authenticate
 
 from .models import Myuser
 
@@ -161,3 +163,25 @@ def pi_payment_incomplete(request):
         return JsonResponse({"error": "pi api unreachable"}, status=502)
 
     return JsonResponse({"ok": True})
+def mainad(request):
+    if request.method == 'GET':
+        return render(request, 'mainad.html')
+    else:
+        data = json.loads(request.body)
+        username = data.get('username')
+        password=data.get('password')
+        user = authenticate(request, username=username, password=password)
+        if user and user.is_staff:
+            login(request, user, backend=AUTH_BACKEND)
+            return JsonResponse({'status': 'success', 'message': 'Admin login successful'})
+        return JsonResponse(
+            {'status': 'error', 'message': 'Invalid credentials or insufficient permissions.'},
+            status=403,
+        )
+
+@login_required
+def ad_dashboard(request):
+    if request.user.is_authenticated and request.user.is_staff:
+        return render(request, 'ad_dashboard.html')
+    else:
+        return JsonResponse({'status': 'error', 'message': 'Unauthorized access'}, status=403)

@@ -1,0 +1,761 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Live camp monitoring for administrators." />
+  <meta name="theme-color" content="#0b1120" />
+  <title>Admin Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-hover: #1e293b;
+      --input-bg: #0b1120;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --border: #263244;
+      --primary: #2563eb;
+      --focus: #60a5fa;
+      --warning: #fbbf24;
+      --danger: #fca5a5;
+      --danger-bg: rgba(127, 29, 29, 0.28);
+      --danger-border: #7f1d1d;
+      --success: #86efac;
+      --success-bg: rgba(20, 83, 45, 0.28);
+      --success-border: #166534;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-size: 15px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 24px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--primary);
+      color: #ffffff;
+    }
+
+    .brand-name {
+      margin: 0;
+      font-weight: 600;
+    }
+
+    .brand-sub {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0;
+      padding: 6px 12px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: var(--input-bg);
+      font-size: 13px;
+      font-weight: 500;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+
+    .pill[data-state="connecting"] .dot,
+    .pill[data-state="reconnecting"] .dot { background: var(--warning); }
+
+    .pill[data-state="live"] .dot {
+      background: var(--success);
+      animation: pulse 1.6s ease-in-out infinite;
+    }
+
+    .pill[data-state="paused"] .dot { background: var(--focus); }
+
+    .pill[data-state="offline"] .dot { background: var(--danger); }
+
+    .btn {
+      height: 36px;
+      padding: 0 14px;
+      font: inherit;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--text);
+      background: var(--surface-hover);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      cursor: pointer;
+      transition: border-color 0.15s ease;
+    }
+
+    .btn:hover { border-color: var(--focus); }
+
+    .btn:focus-visible {
+      outline: 3px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 24px;
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 24px;
+    }
+
+    @media (min-width: 1024px) {
+      .layout { grid-template-columns: minmax(0, 1fr) 340px; }
+    }
+
+    .panel {
+      min-width: 0;
+      padding: 24px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+    }
+
+    .panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+
+    .panel-title {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+    }
+
+    .muted {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .empty {
+      margin: 0;
+      padding: 48px 0;
+      text-align: center;
+      color: var(--muted);
+    }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    .metrics:empty { margin-bottom: 0; }
+
+    .metric {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+      padding: 16px;
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+
+    .metric-label {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .metric-value {
+      margin: 0;
+      font-size: 28px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
+    }
+
+    .metric-delta {
+      margin: 0;
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .metric-spark {
+      width: 100%;
+      height: 36px;
+      margin-top: 4px;
+      color: var(--focus);
+    }
+
+    .details {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      min-width: 0;
+      padding: 16px;
+      overflow-x: auto;
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+
+    .card-title {
+      margin: 0 0 12px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+
+    th,
+    td {
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid var(--border);
+      overflow-wrap: anywhere;
+    }
+
+    th {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+
+    tbody tr:last-child th,
+    tbody tr:last-child td { border-bottom: 0; }
+
+    td.num { font-variant-numeric: tabular-nums; }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .badge-on {
+      background: var(--success-bg);
+      color: var(--success);
+      border: 1px solid var(--success-border);
+    }
+
+    .badge-off {
+      background: var(--danger-bg);
+      color: var(--danger);
+      border: 1px solid var(--danger-border);
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .chip {
+      padding: 4px 10px;
+      font-size: 13px;
+      background: var(--surface-hover);
+      border-radius: 999px;
+    }
+
+    .log {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 600px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      overflow-y: auto;
+    }
+
+    .log-item {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 4px 10px;
+      padding: 10px 12px;
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 13px;
+    }
+
+    .log-time {
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .log-text { overflow-wrap: anywhere; }
+
+    .log-item[data-level="success"] .log-text { color: var(--success); }
+    .log-item[data-level="warn"] .log-text { color: var(--warning); }
+    .log-item[data-level="error"] .log-text { color: var(--danger); }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .pill[data-state="live"] .dot { animation: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z" />
+          <path d="M9 12l2 2 4-4" />
+        </svg>
+      </span>
+      <div>
+        <p class="brand-name">Admin Dashboard</p>
+        <p class="brand-sub" id="admin-name">Waiting for admin confirmation</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <p class="pill" id="connection-pill" data-state="connecting" role="status">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="connection-text">Connecting</span>
+      </p>
+      <button type="button" id="pause-button" class="btn">Pause</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel" aria-labelledby="live-title">
+      <div class="panel-head">
+        <h1 id="live-title" class="panel-title">Live camp status</h1>
+        <p class="muted">Last update: <time id="last-update">--</time></p>
+      </div>
+      <p id="empty-state" class="empty">Waiting for camp data...</p>
+      <div id="metrics" class="metrics"></div>
+      <div id="details" class="details"></div>
+    </section>
+
+    <aside class="panel" aria-labelledby="log-title">
+      <div class="panel-head">
+        <h2 id="log-title" class="section-title">Activity</h2>
+      </div>
+      <ol id="log" class="log" aria-label="Activity log"></ol>
+    </aside>
+  </main>
+
+  <script>
+    (() => {
+      const CONFIG = {
+        socketPath: '/wss/adminconsumer/',
+        pollIntervalMs: 1000,
+        historyLength: 60,
+        logLimit: 100,
+        reconnectBaseMs: 1000,
+        reconnectMaxMs: 15000,
+        authFailureCodes: [4401, 4403],
+        loginUrl: '/admin-login/',
+      };
+
+      const STATUS_LABELS = {
+        connecting: 'Connecting',
+        reconnecting: 'Reconnecting',
+        live: 'Live',
+        paused: 'Paused',
+        offline: 'Offline',
+      };
+
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+
+      const dom = {
+        pill: document.getElementById('connection-pill'),
+        connectionText: document.getElementById('connection-text'),
+        adminName: document.getElementById('admin-name'),
+        lastUpdate: document.getElementById('last-update'),
+        pauseButton: document.getElementById('pause-button'),
+        emptyState: document.getElementById('empty-state'),
+        metrics: document.getElementById('metrics'),
+        details: document.getElementById('details'),
+        log: document.getElementById('log'),
+      };
+
+      const state = {
+        socket: null,
+        confirmed: false,
+        paused: false,
+        pollTimer: null,
+        reconnectTimer: null,
+        reconnectAttempts: 0,
+        history: new Map(),
+        previous: new Map(),
+      };
+
+      const el = (tag, className = '', text = '') => {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text) node.textContent = text;
+        return node;
+      };
+
+      const isScalar = (value) => value === null || ['string', 'number', 'boolean'].includes(typeof value);
+      const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+      const humanize = (key) =>
+        String(key)
+          .replace(/[_-]+/g, ' ')
+          .replace(/([a-z])([A-Z])/g, '$1 $2')
+          .replace(/^\w/, (char) => char.toUpperCase());
+
+      const formatScalar = (value) => {
+        if (value === null || value === undefined) return '—';
+        if (typeof value === 'number') return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+        if (typeof value === 'object') {
+          const json = JSON.stringify(value);
+          return json.length > 80 ? `${json.slice(0, 77)}...` : json;
+        }
+        return String(value);
+      };
+
+      const formatDelta = (delta) => {
+        if (delta === 0) return 'No change';
+        const sign = delta > 0 ? '+' : '';
+        return `${sign}${delta.toLocaleString(undefined, { maximumFractionDigits: 2 })} since last update`;
+      };
+
+      const badge = (enabled) =>
+        el('span', enabled ? 'badge badge-on' : 'badge badge-off', enabled ? 'Yes' : 'No');
+
+      const cellFor = (value, tag = 'td') => {
+        const cell = document.createElement(tag);
+        if (typeof value === 'boolean') {
+          cell.append(badge(value));
+        } else {
+          cell.textContent = formatScalar(value);
+          if (typeof value === 'number') cell.className = 'num';
+        }
+        return cell;
+      };
+
+      const buildKeyValueTable = (object) => {
+        const table = el('table');
+        const body = document.createElement('tbody');
+        Object.entries(object).forEach(([key, value]) => {
+          const row = document.createElement('tr');
+          const label = el('th', '', humanize(key));
+          label.scope = 'row';
+          row.append(label, cellFor(value));
+          body.append(row);
+        });
+        table.append(body);
+        return table;
+      };
+
+      const buildTable = (rows) => {
+        const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+        const table = el('table');
+
+        const head = document.createElement('thead');
+        const headRow = document.createElement('tr');
+        columns.forEach((column) => {
+          const header = el('th', '', humanize(column));
+          header.scope = 'col';
+          headRow.append(header);
+        });
+        head.append(headRow);
+
+        const body = document.createElement('tbody');
+        rows.forEach((row) => {
+          const tr = document.createElement('tr');
+          columns.forEach((column) => tr.append(cellFor(row[column])));
+          body.append(tr);
+        });
+
+        table.append(head, body);
+        return table;
+      };
+
+      const buildChips = (values) => {
+        const list = el('ul', 'chips');
+        values.forEach((value) => list.append(el('li', 'chip', formatScalar(value))));
+        return list;
+      };
+
+      const buildStructure = (value) => {
+        if (Array.isArray(value)) {
+          if (value.length === 0) return el('p', 'muted', 'No entries');
+          return value.every(isPlainObject) ? buildTable(value) : buildChips(value);
+        }
+        if (isPlainObject(value)) return buildKeyValueTable(value);
+        return el('p', '', formatScalar(value));
+      };
+
+      const buildSection = (key, value) => {
+        const card = el('section', 'card');
+        card.append(el('h3', 'card-title', humanize(key)), buildStructure(value));
+        return card;
+      };
+
+      const buildSparkline = (series) => {
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('class', 'metric-spark');
+        svg.setAttribute('viewBox', '0 0 100 36');
+        svg.setAttribute('preserveAspectRatio', 'none');
+        svg.setAttribute('aria-hidden', 'true');
+        if (series.length < 2) return svg;
+
+        const min = Math.min(...series);
+        const range = Math.max(...series) - min || 1;
+        const step = 100 / (series.length - 1);
+        const points = series
+          .map((value, index) => `${(index * step).toFixed(2)},${(34 - ((value - min) / range) * 30).toFixed(2)}`)
+          .join(' ');
+
+        const line = document.createElementNS(SVG_NS, 'polyline');
+        line.setAttribute('points', points);
+        line.setAttribute('fill', 'none');
+        line.setAttribute('stroke', 'currentColor');
+        line.setAttribute('stroke-width', '2');
+        line.setAttribute('stroke-linejoin', 'round');
+        line.setAttribute('vector-effect', 'non-scaling-stroke');
+        svg.append(line);
+        return svg;
+      };
+
+      const pushHistory = (key, value) => {
+        const series = state.history.get(key) ?? [];
+        series.push(value);
+        if (series.length > CONFIG.historyLength) series.shift();
+        state.history.set(key, series);
+        return series;
+      };
+
+      const buildMetric = (key, value) => {
+        const card = el('article', 'metric');
+        card.append(el('p', 'metric-label', humanize(key)));
+
+        const valueNode = el('p', 'metric-value');
+        if (typeof value === 'boolean') {
+          valueNode.append(badge(value));
+        } else {
+          valueNode.textContent = formatScalar(value);
+        }
+        card.append(valueNode);
+
+        if (typeof value === 'number') {
+          const previous = state.previous.get(key);
+          const delta = typeof previous === 'number' ? value - previous : 0;
+          card.append(el('p', 'metric-delta', formatDelta(delta)), buildSparkline(pushHistory(key, value)));
+        }
+
+        state.previous.set(key, value);
+        return card;
+      };
+
+      const renderCampStatus = (campstat) => {
+        const now = new Date();
+        dom.lastUpdate.dateTime = now.toISOString();
+        dom.lastUpdate.textContent = now.toLocaleTimeString();
+
+        const scalarEntries = [];
+        const structuredEntries = [];
+
+        if (Array.isArray(campstat)) {
+          structuredEntries.push(['Records', campstat]);
+        } else if (isPlainObject(campstat)) {
+          Object.entries(campstat).forEach((entry) => {
+            (isScalar(entry[1]) ? scalarEntries : structuredEntries).push(entry);
+          });
+        } else if (campstat !== null && isScalar(campstat)) {
+          scalarEntries.push(['Status', campstat]);
+        }
+
+        dom.emptyState.hidden = scalarEntries.length + structuredEntries.length > 0;
+        dom.metrics.replaceChildren(...scalarEntries.map(([key, value]) => buildMetric(key, value)));
+        dom.details.replaceChildren(...structuredEntries.map(([key, value]) => buildSection(key, value)));
+      };
+
+      const addLog = (level, text) => {
+        const item = el('li', 'log-item');
+        item.dataset.level = level;
+        item.append(el('time', 'log-time', new Date().toLocaleTimeString()), el('span', 'log-text', text));
+        dom.log.prepend(item);
+        while (dom.log.children.length > CONFIG.logLimit) dom.log.lastElementChild.remove();
+      };
+
+      const renderStatus = (status) => {
+        dom.pill.dataset.state = status;
+        dom.connectionText.textContent = STATUS_LABELS[status];
+      };
+
+      const send = (payload) => {
+        if (state.socket?.readyState !== WebSocket.OPEN) return;
+        state.socket.send(JSON.stringify(payload));
+      };
+
+      const requestCampStatus = () => send({ type: 'get_camp_status' });
+
+      const stopPolling = () => {
+        window.clearInterval(state.pollTimer);
+        state.pollTimer = null;
+      };
+
+      const startPolling = () => {
+        stopPolling();
+        if (!state.confirmed || state.paused) return;
+        requestCampStatus();
+        state.pollTimer = window.setInterval(requestCampStatus, CONFIG.pollIntervalMs);
+      };
+
+      const handleMessage = (raw) => {
+        let payload;
+        try {
+          payload = JSON.parse(raw);
+        } catch {
+          addLog('warn', 'Received a message that is not valid JSON.');
+          return;
+        }
+        if (!payload || typeof payload !== 'object') return;
+
+        switch (payload.type) {
+          case 'admin_connected':
+            state.confirmed = true;
+            dom.adminName.textContent = payload.message ?? 'Admin connected';
+            renderStatus(state.paused ? 'paused' : 'live');
+            addLog('success', payload.message ?? 'Admin connected.');
+            startPolling();
+            break;
+          case 'camp_status':
+            renderCampStatus(payload.campstat);
+            break;
+          default:
+            if (payload.message) addLog('info', payload.message);
+        }
+      };
+
+      const scheduleReconnect = () => {
+        state.reconnectAttempts += 1;
+        const delay = Math.min(
+          CONFIG.reconnectBaseMs * 2 ** (state.reconnectAttempts - 1),
+          CONFIG.reconnectMaxMs,
+        );
+        addLog('warn', `Connection lost. Retrying in ${Math.round(delay / 1000)}s.`);
+        window.clearTimeout(state.reconnectTimer);
+        state.reconnectTimer = window.setTimeout(connect, delay);
+      };
+
+      const handleClose = (event) => {
+        stopPolling();
+        state.confirmed = false;
+        state.socket = null;
+        renderStatus('offline');
+
+        if (CONFIG.authFailureCodes.includes(event.code)) {
+          addLog('error', 'Session rejected. Redirecting to sign in.');
+          window.location.assign(CONFIG.loginUrl);
+          return;
+        }
+        scheduleReconnect();
+      };
+
+      const connect = () => {
+        const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const socket = new WebSocket(`${scheme}//${window.location.host}${CONFIG.socketPath}`);
+        state.socket = socket;
+        renderStatus(state.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
+
+        socket.addEventListener('open', () => {
+          state.reconnectAttempts = 0;
+          addLog('info', 'Socket connected. Waiting for admin confirmation.');
+        });
+        socket.addEventListener('message', (event) => handleMessage(event.data));
+        socket.addEventListener('close', handleClose);
+      };
+
+      dom.pauseButton.addEventListener('click', () => {
+        state.paused = !state.paused;
+        dom.pauseButton.textContent = state.paused ? 'Resume' : 'Pause';
+        if (state.paused) {
+          stopPolling();
+        } else {
+          startPolling();
+        }
+        if (state.confirmed) renderStatus(state.paused ? 'paused' : 'live');
+        addLog('info', state.paused ? 'Polling paused.' : 'Polling resumed.');
+      });
+
+      connect();
+    })();
+  </script>
+</body>
+</html>
