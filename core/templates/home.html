@@ -338,7 +338,7 @@ let piUser = null;          // { uid, username } as verified by your backend
 
 if (AUTH_MODE === 'pi' && window.Pi){
   try {
-    window.Pi.init({ version: '2.0', sandbox: PI_SANDBOX });
+    window.Pi.init({ version: '2.0', sandbox: false});
     piReady = true;
   } catch(e){
     console.warn('Pi.init failed:', e);
