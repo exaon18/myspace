@@ -271,6 +271,32 @@ function esc(s){
   ));
 }
 
+// Readable text for any kind of error (Pi SDK rejects with strings/plain objects too)
+function errText(e){
+  if (!e) return 'Unknown error';
+  if (typeof e === 'string') return e;
+  if (e.message) return e.message;
+  try { return JSON.stringify(e); } catch(_) { return String(e); }
+}
+
+/* On-screen console for the Pi Browser (it has no dev tools).
+   Open your app URL with ?debug=1 to see logs, errors and WS events on screen. */
+(function(){
+  if (!new URLSearchParams(location.search).has('debug')) return;
+  const box = document.createElement('pre');
+  box.style.cssText = 'position:fixed;left:0;right:0;bottom:0;max-height:38vh;overflow:auto;margin:0;padding:8px;'
+    + 'background:rgba(0,0,0,.9);color:#9ef;font:10px/1.35 monospace;z-index:9999;white-space:pre-wrap;pointer-events:auto';
+  document.body.appendChild(box);
+  const add = (lvl, args) => {
+    const t = Array.from(args).map(a => { try { return typeof a === 'string' ? a : JSON.stringify(a); } catch(_) { return String(a); } }).join(' ');
+    box.textContent += `[${lvl}] ${t}\n`; box.scrollTop = box.scrollHeight;
+  };
+  ['log','info','warn','error'].forEach(k => { const o = console[k].bind(console); console[k] = (...a) => { add(k, a); o(...a); }; });
+  window.addEventListener('error', e => add('uncaught', [e.message, (e.filename||'') + ':' + (e.lineno||'')]));
+  window.addEventListener('unhandledrejection', e => add('promise', [errText(e.reason)]));
+  console.log('debug on —', navigator.userAgent, location.href);
+})();
+
 /* ================================================================
    PI NETWORK CONFIG  ← edit these
    ----------------------------------------------------------------
@@ -338,7 +364,7 @@ let piUser = null;          // { uid, username } as verified by your backend
 
 if (AUTH_MODE === 'pi' && window.Pi){
   try {
-    window.Pi.init({ version: '2.0', sandbox: false});
+    window.Pi.init({ version: '2.0', sandbox: PI_SANDBOX });
     piReady = true;
   } catch(e){
     console.warn('Pi.init failed:', e);
@@ -462,11 +488,15 @@ async function verifyPiOnServer(){
     body: JSON.stringify({ sandbox: PI_SANDBOX, platform: 'pi' }),
   });
   if (res.status === 401){
-    const e = new Error('Pi session expired. Please sign in again.');
+    const e = new Error('Pi rejected the login token (HTTP 401). Make sure you opened the app from its own network (Mainnet app in Pi Browser) and sign in again.');
     e.expired = true;
     throw e;
   }
-  if (!res.ok) throw new Error('Server could not verify your Pi account (' + res.status + ').');
+  if (!res.ok){
+    let body = '';
+    try { body = (await res.text()).replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim().slice(0,140); } catch(_){}
+    throw new Error('Server could not verify your Pi account (HTTP ' + res.status + '). ' + body);
+  }
 
   const data = await res.json().catch(() => null);
   if (!data || !data.username) throw new Error('Server returned an invalid Pi login response.');
@@ -482,10 +512,15 @@ async function piLogin(){
   if (!window.Pi || !piReady){
     throw new Error('Pi SDK unavailable. Open this app in the Pi Browser.');
   }
-  const auth = await withTimeout(
-    window.Pi.authenticate(PI_SCOPES, onIncompletePaymentFound),
-    90000, 'Pi sign-in timed out. Please try again.'
-  );
+  let auth;
+  try {
+    auth = await withTimeout(
+      window.Pi.authenticate(PI_SCOPES, onIncompletePaymentFound),
+      90000, 'Pi sign-in timed out. Please try again.'
+    );
+  } catch(e){
+    throw new Error('Pi sign-in failed: ' + errText(e));
+  }
   if (!auth || !auth.accessToken) throw new Error('Pi did not return an access token.');
   piAccessToken = auth.accessToken;
   await verifyPiOnServer();
@@ -523,7 +558,7 @@ async function autoPiLogin(){
   } catch(err){
     console.warn('Pi login failed:', err);
     piAuthed = false;
-    setJoinHint((err && err.message) ? err.message : 'Pi sign-in failed. Please try again.', true);
+    setJoinHint(errText(err), true);
     label.textContent = 'Retry Pi sign-in';
     btn.disabled = false;
   }
@@ -777,6 +812,13 @@ function handleIncomingChat(data){
    ================================================================ */
 let ws = null;
 let connected = false;
+let lastWsCode = null;
+
+function wsFailHint(){
+  if (lastWsCode === 1006 || lastWsCode == null)
+    return 'Could not open the camp connection: the server refused your login, or the host blocks WebSockets (wss). Try again.';
+  return `Could not connect to the camp server (code ${lastWsCode}). Please try again.`;
+}
 
 function wsUrl(){
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
@@ -846,6 +888,7 @@ function connectWebSocket(){
     });
 
     socket.addEventListener('close', (evt) => {
+      lastWsCode = evt.code;
       console.warn('WS closed — code:', evt.code, 'reason:', evt.reason, 'wasConnected:', connected);
       if (connected){
         connected = false;
@@ -2277,7 +2320,7 @@ async function handleJoin(){
     if (AUTH_MODE === 'pi' && !FORCE_DEMO){
       // Signed in with Pi but the camp server refused / didn't answer.
       // Don't silently drop a real user into a fake demo room.
-      setJoinHint('Could not connect to the camp server. Please try again.', true);
+      setJoinHint(wsFailHint(), true);
       joinLabel.textContent = 'Try again';
       joinBtn.disabled = false;
       piWsTicket = ''; // one-time ticket is spent; force a fresh login next try
