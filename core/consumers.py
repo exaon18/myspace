@@ -9,7 +9,7 @@ import hashlib
 from asgiref.sync import async_to_sync
 from channels.generic.websocket import WebsocketConsumer
 from django.conf import settings
-from django.core.cache import cache
+from django.core import signing
 
 
 def generate_random_code():
@@ -68,6 +68,8 @@ code = generate_random_code()
 campid = []
 campstat = {}
 MAX_USERS = 8
+PI_TICKET_SALT = "campfire-pi-ws-ticket"   # must match views.py
+PI_TICKET_MAX_AGE = 120                       # seconds
 print(f"Your 6-digit code is: {code}")
 
 
@@ -93,11 +95,10 @@ class CampfireConsumer(WebsocketConsumer):
         ticket = query_data.get("ticket", [""])[0]
         if not ticket:
             return None
-        key = f"pi_ws_ticket:{ticket}"
-        data = cache.get(key)
-        if not data:
+        try:
+            data = signing.loads(ticket, salt=PI_TICKET_SALT, max_age=PI_TICKET_MAX_AGE)
+        except signing.BadSignature:   # also covers expired tickets
             return None
-        cache.delete(key)  # single use
         return {"id": data["uid"], "username": data["username"]}
 
     def connect(self):
@@ -116,8 +117,14 @@ class CampfireConsumer(WebsocketConsumer):
                 return
         elif init_data:
             user_data = verify_telegram_web_app(init_data, settings.BOT_APIKEY)
+        elif not settings.DEBUG:
+            # Production: no login = no entry (the browser-test fallback below
+            # would otherwise let anyone in as "user N").
+            print("DEBUG: refused unauthenticated connection (production)")
+            self.close()
+            return
         else:
-            # Browser testing: keep one stable slot per browser session
+            # Local browser testing only: keep one stable slot per browser session
             session = self.scope.get('session')
             browser_number = session.get('browser_user_number') if session else None
             active_usernames = next(iter(campstat.values()), {}).get('usernames', [])
@@ -300,48 +307,4 @@ class CampfireConsumer(WebsocketConsumer):
         self.send(text_data=json.dumps({
             'type': 'game_started',
             'roles': campstat.get(self.camp_id, {}).get('roles', {}),
-        }))
-class adminconsumer(WebsocketConsumer):
-    def connect(self):
-        user = self.scope.get("user")
-        if user and user.is_authenticated and user.is_staff:
-            self.accept()
-            print("DEBUG: Admin connected")
-        else:
-            self.close()
-        async_to_sync(self.channel_layer.group_add)("admin_group", self.channel_name)
-        return async_to_sync(self.channel_layer.group_send)(
-            "admin_group",
-            {
-                "type": "admin_connected",
-                "message": f"Admin {user.username} connected.",
-            }
-        )
-    def receive(self, text_data=None, bytes_data=None):
-        if text_data:
-            try:
-                data = json.loads(text_data)
-            except json.JSONDecodeError:
-                return
-            action = data.get('type')
-            print(campstat)
-            if action == 'get_camp_status':
-                self.send(text_data=json.dumps({
-                    'type': 'camp_status',
-                    'campstat': campstat,
-                }))
-
-    def disconnect(self, close_code):
-        remove_from_group = async_to_sync(self.channel_layer.group_discard)("admin_group", self.channel_name)
-        return remove_from_group
-        print(f"DEBUG: Admin disconnected (code {close_code})")
-    def admin_connected(self, event):
-        self.send(text_data=json.dumps({
-            'type': 'admin_connected',
-            'message': event["message"],
-        }))
-    def get_camp_status(self, event):
-        self.send(text_data=json.dumps({
-            'type': 'camp_status',
-            'campstat': event["campstat"],
         }))
