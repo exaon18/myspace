@@ -6,22 +6,26 @@ import secrets
 
 import requests
 from django.conf import settings
+from django.core import signing
+from django.db import IntegrityError, transaction
 from django.contrib.auth import login
 from django.core.cache import cache
 from django.http import FileResponse, JsonResponse
 from django.shortcuts import render
 from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.decorators.csrf import csrf_exempt
-from django.contrib.auth.decorators import login_required
-from django.contrib.auth import authenticate
 
 from .models import Myuser
 
 PI_API = "https://api.minepi.com/v2"
 PI_FRAME_ANCESTORS = (
     "frame-ancestors 'self' https://sandbox.minepi.com "
-    "https://app-cdn.minepi.com https://minepi.com"
+    "https://app-cdn.minepi.com https://minepi.com https://*.minepi.com "
+    "https://pinet.com https://*.pinet.com"
 )
+# Signed (stateless) WebSocket ticket: works even when the web server and the
+# WebSocket server are different processes (a local-memory cache would not).
+PI_TICKET_SALT = "campfire-pi-ws-ticket"
 AUTH_BACKEND = "django.contrib.auth.backends.ModelBackend"
 
 
@@ -50,6 +54,45 @@ def verify_telegram_web_app(init_data_string, bot_token):
     if hmac.compare_digest(calculated_hash, received_hash):
         return json.loads(parsed_data['user'][0])
     return None
+
+
+def get_or_create_pi_user(uid, pi_username):
+    """
+    Find or create the Django user for a Pi account.
+
+    A Pioneer has a DIFFERENT uid on Testnet and Mainnet but the same Pi
+    username, so a user created during testing (pi_<name>, old uid) would make
+    a plain create() fail with a unique-username IntegrityError. We re-link that
+    existing pure-Pi account to the new uid instead.
+    """
+    base = f"pi_{pi_username}"
+
+    user = Myuser.objects.filter(piID=uid).first()
+    if user:
+        return user
+
+    # Same Pioneer seen from the other network -> re-link. Never touch a
+    # Telegram account that merely has the same username.
+    user = Myuser.objects.filter(username=base, tgID__isnull=True).first()
+    if user:
+        user.piID = uid
+        user.save(update_fields=["piID"])
+        return user
+
+    # Username taken by something else (e.g. a Telegram account): pick a free one.
+    username, n = base, 1
+    while Myuser.objects.filter(username=username).exists():
+        n += 1
+        username = f"{base}_{n}"
+
+    try:
+        with transaction.atomic():
+            return Myuser.objects.create(
+                piID=uid, username=username, picture='', is_premium=False,
+            )
+    except IntegrityError:
+        # Two requests raced; whoever won already created it.
+        return Myuser.objects.get(piID=uid)
 
 
 @xframe_options_exempt          # the page Pi Sandbox puts in an iframe
@@ -113,20 +156,11 @@ def piauth(request):
     me = r.json()  # {"uid": "...", "username": "..."}
 
     # Same idea as Telegram: find/create the user, then log them into the session.
-    user, _ = Myuser.objects.get_or_create(
-        piID=me["uid"],
-        defaults={"username": f"pi_{me['username']}"},
-    )
+    user = get_or_create_pi_user(me["uid"], me["username"])
     login(request, user, backend=AUTH_BACKEND)
 
-    # One-time WebSocket ticket (backup for when the iframe blocks cookies).
-    # The username stored here is exactly what the consumer will use.
-    ticket = secrets.token_urlsafe(32)
-    cache.set(
-        f"pi_ws_ticket:{ticket}",
-        {"uid": me["uid"], "username": user.username},
-        timeout=120,
-    )
+    # Signed ticket the consumer can verify without sharing any cache.
+    ticket = signing.dumps({"uid": me["uid"], "username": user.username}, salt=PI_TICKET_SALT)
     return JsonResponse({"uid": me["uid"], "username": user.username, "ws_ticket": ticket})
 
 
@@ -163,25 +197,3 @@ def pi_payment_incomplete(request):
         return JsonResponse({"error": "pi api unreachable"}, status=502)
 
     return JsonResponse({"ok": True})
-def mainad(request):
-    if request.method == 'GET':
-        return render(request, 'mainad.html')
-    else:
-        data = json.loads(request.body)
-        username = data.get('username')
-        password=data.get('password')
-        user = authenticate(request, username=username, password=password)
-        if user and user.is_staff:
-            login(request, user, backend=AUTH_BACKEND)
-            return JsonResponse({'status': 'success', 'message': 'Admin login successful'})
-        return JsonResponse(
-            {'status': 'error', 'message': 'Invalid credentials or insufficient permissions.'},
-            status=403,
-        )
-
-@login_required
-def ad_dashboard(request):
-    if request.user.is_authenticated and request.user.is_staff:
-        return render(request, 'ad_dashboard.html')
-    else:
-        return JsonResponse({'status': 'error', 'message': 'Unauthorized access'}, status=403)
