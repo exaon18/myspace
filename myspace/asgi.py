@@ -12,7 +12,7 @@ django_asgi_app = get_asgi_application()
 from channels.routing import ProtocolTypeRouter, URLRouter
 from channels.auth import AuthMiddlewareStack
 from django.urls import path
-from core.consumers import CampfireConsumer, adminconsumer
+from core.consumers import CampfireConsumer
 # Safe to import now
 
 application = ProtocolTypeRouter({
@@ -25,7 +25,7 @@ application = ProtocolTypeRouter({
             URLRouter([
                 # Matches the frontend ws:// protocols pointing to /ws/campfire/
                 path("wss/campfire/", CampfireConsumer.as_asgi()),
-                path("wss/adminconsumer/", adminconsumer.as_asgi()),
+                
             ]))
         
     ,
